@@ -1,12 +1,12 @@
 # Island
 
-A macOS app that turns the MacBook notch into a small control panel. Rest the pointer on the notch, click it, or press Control-Option-Space, and a glass panel drops down.
+A macOS app that turns the MacBook notch into a small control panel. Rest the pointer on the notch, click it, or press Control-Option-Space, and a glass panel drops down. On a Force Touch trackpad, press harder on the top of the panel to hold it open; press harder again, click outside it or press Escape to let it go.
 
 Built with Rust and [Tauri](https://tauri.app), with a React panel drawn over Apple's glass material.
 
 ## What it does
 
-- **Info:** clock, battery, CPU, memory and free disk, the next calendar event with a Join button, and a timer. Click the CPU tile to see the busiest apps.
+- **Info:** clock, battery, CPU, memory and free disk, the next calendar event with a Join button, and a timer. Click the CPU tile to see the busiest apps, the memory tile to see what is using memory, and the disk tile to see which folders take up the most space.
 - **Dev:** pick a project folder, then open Terminal or Claude Code in it. Shows running Claude Code sessions and usage limits, listening ports, git status and the latest CI run.
 - **Clip:** the last 30 things you copied. History stays in memory, and anything a password manager marks as hidden is skipped.
 - **Music:** controls for Spotify or Music, and a picker for which speakers or headphones play.

@@ -22,6 +22,7 @@ type Layout2 = Layout & { wing: number };
 type Port = { pid: number; name: string; port: number; local_only: boolean };
 type Ports = { lights: { name: string; port: number; up: boolean }[]; ports: Port[] };
 type TopApp = { pid: number; name: string; cpu: number; mem_mb: number };
+type Storage = { total_gb: number; free_gb: number; folders: { name: string; path: string; gb: number }[]; other_gb: number | null; done: number; todo: number };
 type Memory = { used_gb: number; total_gb: number; swap_gb: number; apps: { pid: number; name: string; mem_mb: number; count: number }[] };
 type Git = { branch: string; ahead: number; behind: number; changed: number; pr: string | null; run: { name: string; status: string; conclusion: string } | null };
 type Output = { id: number; name: string; current: boolean };
@@ -98,6 +99,19 @@ const sample = {
     used_gb: 17.6, total_gb: 36, swap_gb: 0.4,
     apps: [["Browser Helper", 5210, 14], ["Sample App", 2840, 1], ["Code Helper", 1930, 9], ["node", 1210, 6], ["WindowServer", 880, 1], ["Music", 420, 1], ["Terminal", 310, 1]].map(([name, mem_mb, count], i) => ({ pid: 40 + i, name, mem_mb, count })),
   } as Memory,
+  storage: {
+    total_gb: 994, free_gb: 599, other_gb: 61, done: 48, todo: 48,
+    folders: [
+      { name: "~/Developer", path: "", gb: 142.3 },
+      { name: "~/Movies", path: "", gb: 58.6 },
+      { name: "Applications", path: "", gb: 41.2 },
+      { name: "Library/Application Support", path: "", gb: 33.9 },
+      { name: "~/.ollama", path: "", gb: 24.1 },
+      { name: "Library/Caches", path: "", gb: 18.7 },
+      { name: "~/Downloads", path: "", gb: 9.4 },
+      { name: "~/Documents", path: "", gb: 5.2 },
+    ],
+  } as Storage,
   git: { branch: "main", ahead: 1, behind: 0, changed: 3, pr: "#12 Add the settings page", run: { name: "CI", status: "completed", conclusion: "success" } } as Git,
   outputs: [{ id: 1, name: "MacBook Pro Speakers", current: true }, { id: 2, name: "Headphones", current: false }] as Output[],
 };
@@ -154,6 +168,10 @@ export default function App() {
   const [layout, setLayout] = useState<Layout2>({ notch_w: 190, notch_h: 32, peek_w: 300, wing: 64 });
   const [peek, setPeek] = useState<[string, number | null] | null>(null);
   const [attention, setAttention] = useState(false);
+  // Held open by a deep press (Force Touch) on the top of the panel.
+  const [held, setHeld] = useState(false);
+  const heldRef = useRef(held);
+  heldRef.current = held;
   // While files are dragged over the panel: which half the pointer is on.
   const [dropSide, setDropSide] = useState<"shelf" | "claude" | null>(null);
   const [shelfVersion, setShelfVersion] = useState(0);
@@ -169,6 +187,7 @@ export default function App() {
       listen<Stats>("island-stats", (e) => setStats(e.payload)),
       listen<[string, number | null] | null>("island-peek", (e) => setPeek(e.payload)),
       listen<boolean>("island-attention", (e) => setAttention(e.payload)),
+      listen<boolean>("island-held", (e) => setHeld(e.payload)),
       listen("island-layout", readLayout),
       listen<[boolean, boolean]>("island-wings", (e) => setWings(e.payload)),
       listen("island-focus", () => setTimeout(() => islandRef.current?.querySelector<HTMLElement>("button, [tabindex]")?.focus(), 80)),
@@ -215,6 +234,7 @@ export default function App() {
         (document.activeElement as HTMLElement | null)?.blur();
         setPrompt(null);
         call("set_pinned", { on: false });
+        call("set_held", { on: false });
       } else if (e.metaKey && e.key >= "1" && e.key <= String(shownRef.current.length)) {
         e.preventDefault();
         setTab(shownRef.current[Number(e.key) - 1].value);
@@ -243,6 +263,37 @@ export default function App() {
   };
 
   const top = Math.max(layout.notch_h, 28);
+
+  // Deep press: pressing harder on the top of the panel (the notch and the row of tabs)
+  // holds the panel open, and pressing harder again lets it go. The mark under the notch
+  // widens with the pressure, so the press can be felt and seen before it lands.
+  const topRef = useRef(top);
+  topRef.current = top;
+  useEffect(() => {
+    const el = islandRef.current;
+    if (!el) return;
+    const inZone = (e: Event) => {
+      const m = e as MouseEvent;
+      return m.clientY <= topRef.current + 46 && !(m.target as Element).closest("button, a, input, textarea, select, [role='tab'], [role='radio'], .tour");
+    };
+    const press = (v: number) => el.style.setProperty("--press", String(Math.min(1, Math.max(0, v))));
+    // Stops the system's own deep-press action (Look Up) on the panel.
+    const begin = (e: Event) => e.preventDefault();
+    // webkitForce runs from 1 (a click) to 2 (the deep press).
+    const changed = (e: Event) => { if (inZone(e)) press((e as MouseEvent & { webkitForce: number }).webkitForce - 1); };
+    const deep = (e: Event) => { if (inZone(e)) call("set_held", { on: !heldRef.current }); };
+    const up = () => press(0);
+    el.addEventListener("webkitmouseforcewillbegin", begin);
+    el.addEventListener("webkitmouseforcechanged", changed);
+    el.addEventListener("webkitmouseforcedown", deep);
+    window.addEventListener("mouseup", up);
+    return () => {
+      el.removeEventListener("webkitmouseforcewillbegin", begin);
+      el.removeEventListener("webkitmouseforcechanged", changed);
+      el.removeEventListener("webkitmouseforcedown", deep);
+      window.removeEventListener("mouseup", up);
+    };
+  }, []);
 
   return (
     <div className="flex h-full justify-center" style={{ "--notch-h": `${top}px` } as React.CSSProperties}>
@@ -278,7 +329,7 @@ export default function App() {
         <span className="bars"><i /><i /><i /><i /></span>
       </span>
 
-      <div className="island" data-open={open} inert={!open} ref={islandRef} onWheel={onWheel} onPointerEnter={demo ? () => clearTimeout(demoTimer.current) : undefined} onPointerLeave={demo ? (e) => e.pointerType === "mouse" && demoSoon(false, 300) : undefined} style={{ "--extra": `${extra}px` } as React.CSSProperties}>
+      <div className="island" data-open={open} data-held={held} inert={!open} ref={islandRef} onWheel={onWheel} onPointerEnter={demo ? () => clearTimeout(demoTimer.current) : undefined} onPointerLeave={demo ? (e) => e.pointerType === "mouse" && demoSoon(false, 300) : undefined} style={{ "--extra": `${extra}px` } as React.CSSProperties}>
         {prompt != null ? (
           <Prompter text={prompt} onDone={() => { setPrompt(null); call("set_pinned", { on: false }); }} />
         ) : (
@@ -296,6 +347,9 @@ export default function App() {
           {tab === "more" && <More onPrompt={setPrompt} onTour={() => setTourStep(0)} tabPrefs={tabPrefs} setTabPrefs={setTabPrefs} />}
         </div>
         )}
+
+        <span className="hold-mark" aria-hidden="true" />
+        {held && <span className="sr-only" role="status">Panel held open</span>}
 
         {tourStep != null && prompt == null && (
           <div className="tour" role="dialog" aria-label="Walkthrough">
@@ -412,12 +466,62 @@ function Info({ open, stats, grow }: { open: boolean; stats: Stats | null; grow:
   const start = (min: number) => call<number>("timer_start", { secs: min * 60 }, min * 60).then(setLeft);
   const [event, setEvent] = useState<NextEvent | null>(null);
   useWhile(open, 30000, () => call<NextEvent>("next_event", undefined, sample.event).then(setEvent));
-  const [showApps, setShowApps] = useState<false | "cpu" | "mem">(false);
+  const [showApps, setShowApps] = useState<false | "cpu" | "mem" | "disk">(false);
+  const [storage, setStorage] = useState<Storage | null>(null);
+  const rescan = useRef(false);
   const [apps, setApps] = useState<TopApp[]>([]);
   const [appNote, setAppNote] = useState("");
   useWhile(open && showApps === "cpu", 2000, () => call<TopApp[]>("top_apps", undefined, sample.apps).then(setApps));
   useWhile(open && showApps === "mem", 3000, () => call<Memory>("top_memory", undefined, sample.memory).then(setMemory));
-  useGrow(listBox, open && showApps === "mem", memory, grow);
+  // Asks again every second while folders are still being measured, then stops.
+  const measuring = !storage || storage.done < storage.todo || rescan.current;
+  useWhile(open && showApps === "disk" && measuring, 1000, () => {
+    const again = rescan.current;
+    rescan.current = false;
+    call<Storage>("storage_use", { rescan: again }, sample.storage).then(setStorage);
+  });
+  useGrow(listBox, open && (showApps === "mem" || showApps === "disk"), showApps === "disk" ? storage : memory, grow);
+
+  if (showApps === "disk") {
+    const most = storage?.folders[0]?.gb || 1;
+    const scanning = !!storage && storage.done < storage.todo;
+    const gb = (n: number) => (n >= 100 ? `${Math.round(n)} GB` : n >= 1 ? `${n.toFixed(1)} GB` : `${Math.round(n * 1024)} MB`);
+    return (
+      <div className="flex min-h-0 flex-1 flex-col gap-1.5 px-1">
+        <div className="flex items-center justify-between gap-2 text-[11px] text-neutral-300">
+          <span className="min-w-0 truncate" aria-live="polite">
+            {appNote ||
+              (storage
+                ? `${gb(storage.free_gb)} free of ${gb(storage.total_gb)}${scanning ? ` · measuring ${storage.done} of ${storage.todo}…` : ""}`
+                : "Loading…")}
+          </span>
+          <span className="flex shrink-0 gap-1">
+            {!scanning && storage && <Pill label="Measure again" onClick={() => { rescan.current = true; setStorage({ ...storage, done: 0 }); }}>Rescan</Pill>}
+            <Pill onClick={() => { setShowApps(false); setAppNote(""); }}>Back</Pill>
+          </span>
+        </div>
+        <div ref={listBox} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <ul className="flex flex-col gap-1">
+            {storage?.folders.map((f) => (
+              <li key={f.path || f.name} className={`${rowClass} relative overflow-hidden`}>
+                <span aria-hidden="true" className="absolute inset-y-0 left-0 origin-left bg-white/[0.09]" style={{ width: "100%", transform: `scaleX(${f.gb / most})` }} />
+                <span className="relative min-w-0 flex-1 truncate text-[12px]" translate="no" title={f.path}>{f.name}</span>
+                <span className="relative w-16 shrink-0 text-right font-mono text-[11px] tabular-nums">{gb(f.gb)}</span>
+                <Pill label={`Show ${f.name} in Finder`} onClick={() => call("storage_reveal", { path: f.path }).catch((e) => setAppNote(String(e)))}>Show</Pill>
+              </li>
+            ))}
+            {storage?.other_gb != null && (
+              <li className={rowClass} title="macOS itself, other users, snapshots and space macOS can free by itself">
+                <span className="min-w-0 flex-1 truncate text-[12px] text-neutral-300">System and everything else</span>
+                <span className="w-16 shrink-0 text-right font-mono text-[11px] text-neutral-300 tabular-nums">{gb(storage.other_gb)}</span>
+                <span className="invisible shrink-0" aria-hidden="true" inert><Pill onClick={() => {}}>Show</Pill></span>
+              </li>
+            )}
+          </ul>
+        </div>
+      </div>
+    );
+  }
 
   if (showApps === "mem") {
     const most = memory?.apps[0]?.mem_mb || 1;
@@ -489,7 +593,9 @@ function Info({ open, stats, grow }: { open: boolean; stats: Stats | null; grow:
         <button type="button" className="rounded-[14px] text-left outline-none transition-colors hover:bg-white/[0.08] focus-visible:ring-2 focus-visible:ring-white/70" title="Show what is using memory" onClick={() => setShowApps("mem")}>
           <Tile label="MEM ›" value={stats ? `${Math.round(stats.mem)}%` : "…"} />
         </button>
-        <Tile label="SSD free" value={stats ? `${Math.round(stats.disk_free_gb)}G` : "…"} />
+        <button type="button" className="rounded-[14px] text-left outline-none transition-colors hover:bg-white/[0.08] focus-visible:ring-2 focus-visible:ring-white/70" title="Show what is using storage" onClick={() => setShowApps("disk")}>
+          <Tile label="SSD free ›" value={stats ? `${Math.round(stats.disk_free_gb)}G` : "…"} />
+        </button>
       </div>
       {event && event.access !== "denied" && (
         <div className="flex h-6 items-center gap-2 px-1 text-[12px] text-neutral-300">
