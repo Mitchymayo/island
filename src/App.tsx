@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -86,7 +86,8 @@ const sample = {
   event: { access: "ok", title: "Sample planning call", start: Date.now() / 1000 + 2400, has_link: true } as NextEvent,
   ports: {
     lights: [{ name: "Local model", port: 8080, up: true }, { name: "Search", port: 8888, up: false }],
-    ports: [{ pid: 11, name: "node", port: 3000, local_only: true }, { pid: 12, name: "llama-server", port: 8080, local_only: true }, { pid: 13, name: "python3", port: 8000, local_only: false }],
+    // "?many" in the address gives a long list, to check that the panel grows.
+    ports: (new URLSearchParams(location.search).has("many") ? [3000, 3001, 5173, 7777, 8000, 8080, 8888, 8899, 9229, 11434, 5432, 6379] : [3000, 8080, 8000]).map((port, i) => ({ pid: 11 + i, name: ["node", "llama-server", "python3"][i % 3], port, local_only: i % 3 !== 2 })),
   } as Ports,
   apps: [{ pid: 21, name: "Sample App", cpu: 84.2, mem_mb: 1220 }, { pid: 22, name: "Browser Helper", cpu: 31.5, mem_mb: 640 }, { pid: 23, name: "node", cpu: 12.1, mem_mb: 210 }] as TopApp[],
   git: { branch: "main", ahead: 1, behind: 0, changed: 3, pr: "#12 Add the settings page", run: { name: "CI", status: "completed", conclusion: "success" } } as Git,
@@ -102,6 +103,9 @@ export default function App() {
   const setTabPrefs = useCallback((p: TabPrefs) => { setTabPrefsRaw(p); localStorage.setItem("island.tabs", JSON.stringify(p)); }, []);
   const shownTabs = tabPrefs.order.filter((t) => !tabPrefs.hidden.includes(t)).map((t) => tabs.find((x) => x.value === t)!);
   const [wings, setWings] = useState<[boolean, boolean]>([false, false]);
+  // Extra panel height a long list asked for. The native glass grows by the same amount.
+  const [extra, setExtra] = useState(0);
+  const grow = useCallback((px: number) => { setExtra(px); call("set_panel_extra", { px }); }, []);
   const [wingLeft, setWingLeft] = useState<number | null>(null);
   const [prompt, setPrompt] = useState<string | null>(null);
   // The walkthrough shows once. `tourAuto` plays it by itself (the demo launch).
@@ -237,7 +241,7 @@ export default function App() {
         <span className="bars"><i /><i /><i /><i /></span>
       </span>
 
-      <div className="island" data-open={open} inert={!open} ref={islandRef} onWheel={onWheel}>
+      <div className="island" data-open={open} inert={!open} ref={islandRef} onWheel={onWheel} style={{ "--extra": `${extra}px` } as React.CSSProperties}>
         {prompt != null ? (
           <Prompter text={prompt} onDone={() => { setPrompt(null); call("set_pinned", { on: false }); }} />
         ) : (
@@ -248,7 +252,7 @@ export default function App() {
           {notice && <p className="-my-1.5 truncate px-1 text-center text-[11px] text-neutral-200" aria-live="polite">{notice}</p>}
 
           {tab === "info" && <Info open={open} stats={stats} />}
-          {tab === "dev" && <Dev open={open} />}
+          {tab === "dev" && <Dev open={open} grow={grow} />}
           {tab === "clip" && <ClipTab open={open} />}
           {tab === "music" && <Music open={open} />}
           {tab === "shelf" && <Shelf version={shelfVersion} onNotice={setNotice} />}
@@ -323,6 +327,32 @@ function Seg<T extends string>({ value, onChange, options, label }: { value: T; 
     </div>
   );
 }
+
+/** The most the panel may grow, matching MAX_EXTRA on the Rust side. */
+const MAX_EXTRA = 400;
+
+/**
+ * Grows the panel so a scrolling box fits its content without scrolling, up to MAX_EXTRA,
+ * and gives the room back on leaving. `ref` is the scrolling box; its children are the content.
+ */
+function useGrow(ref: React.RefObject<HTMLElement | null>, active: boolean, dep: unknown, grow: (px: number) => void) {
+  const asked = useRef(0);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const island = el?.closest<HTMLElement>(".island");
+    if (!active || !el || !island) {
+      if (asked.current) grow((asked.current = 0));
+      return;
+    }
+    const content = Array.from(el.children).reduce((sum, c) => sum + (c as HTMLElement).offsetHeight, 0);
+    // The box's height when the panel is at its usual size, whatever size it is right now.
+    const usual = el.clientHeight - (island.offsetHeight - PANEL_H);
+    const need = Math.round(Math.min(MAX_EXTRA, Math.max(0, content - usual)));
+    if (need !== asked.current) grow((asked.current = need));
+  }, [ref, active, dep, grow]);
+  useEffect(() => () => { if (asked.current) grow(0); }, [grow]);
+}
+const PANEL_H = 252;
 
 const rowClass = "flex items-center gap-2.5 rounded-[12px] bg-white/[0.07] px-3 py-1 ring-1 ring-white/[0.12] ring-inset";
 
@@ -448,7 +478,9 @@ function batteryText(s: Stats) {
 }
 
 /** Pick a project folder, open a terminal or Claude Code in it, and see running sessions. */
-function Dev({ open }: { open: boolean }) {
+function Dev({ open, grow }: { open: boolean; grow: (px: number) => void }) {
+  const portsBox = useRef<HTMLDivElement>(null);
+  const sessionsBox = useRef<HTMLDivElement>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [dir, setDir] = useState(() => localStorage.getItem("island.dir") ?? "");
   const [sessions, setSessions] = useState<Session[] | null>(null);
@@ -457,6 +489,9 @@ function Dev({ open }: { open: boolean }) {
   const [view, setView] = useState<"sessions" | "ports" | "git">(() => (localStorage.getItem("island.dev") as "sessions") || "sessions");
   const [ports, setPorts] = useState<Ports | null>(null);
   const [git, setGit] = useState<Git | null | undefined>(undefined);
+
+  useGrow(portsBox, open && view === "ports", ports, grow);
+  useGrow(sessionsBox, open && view === "sessions", sessions, grow);
 
   const refresh = (v: typeof view) => {
     call<Project[]>("projects", undefined, sample.projects).then(setProjects);
@@ -516,7 +551,8 @@ function Dev({ open }: { open: boolean }) {
               ))}
             </ul>
           )}
-          <ul className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain">
+          <div ref={portsBox} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <ul className="flex flex-col gap-1">
             {ports?.ports.length === 0 && <li className="px-1 text-xs text-neutral-400">Nothing is listening on a port.</li>}
             {ports?.ports.map((p) => (
               <li key={`${p.pid}-${p.port}`} className={rowClass}>
@@ -527,6 +563,7 @@ function Dev({ open }: { open: boolean }) {
               </li>
             ))}
           </ul>
+          </div>
         </div>
       )}
 
@@ -553,7 +590,7 @@ function Dev({ open }: { open: boolean }) {
       )}
 
       {view === "sessions" && (
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" aria-live="polite">
+      <div ref={sessionsBox} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" aria-live="polite">
         {!error && sessions === null && <p className="px-1 text-xs text-neutral-400">Loading…</p>}
         {!error && sessions?.length === 0 && <p className="px-1 text-xs text-neutral-400">No Claude sessions running. Pick a folder and press Claude to start one.</p>}
         <ul className="flex flex-col gap-1.5">

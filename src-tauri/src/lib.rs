@@ -22,6 +22,8 @@ pub struct Signals {
     peek: Mutex<Option<(String, Option<f32>, Instant)>>,
     /// The track is playing and "song by the notch" is on.
     music: AtomicBool,
+    /// Extra height the open panel asked for, so a long list fits without scrolling.
+    extra: std::sync::atomic::AtomicU32,
     attention: AtomicBool,
     /// Held open by the keyboard shortcut, a focused text field or the prompter.
     pinned: AtomicBool,
@@ -30,6 +32,10 @@ pub struct Signals {
 }
 
 impl Signals {
+    /// How much taller than usual the open panel should be, in points.
+    pub fn set_extra(&self, px: f64) {
+        self.extra.store(px.clamp(0.0, MAX_EXTRA).round() as u32, Ordering::Relaxed);
+    }
     pub fn set_pinned(&self, on: bool) {
         self.pinned.store(on, Ordering::Relaxed);
     }
@@ -60,6 +66,12 @@ fn peek_size(notch: (f64, f64)) -> (f64, f64) {
 /// Room on each side of the closed notch for a short readout.
 const WING: f64 = 64.0;
 
+/// Lets the open panel grow taller (up to MAX_EXTRA) when its content needs the room.
+#[tauri::command]
+fn set_panel_extra(px: f64, signals: tauri::State<'_, Arc<Signals>>) {
+    signals.set_extra(px);
+}
+
 /// True when the app was started to play the walkthrough (ISLAND_TOUR=1).
 #[tauri::command]
 fn tour_demo() -> bool {
@@ -88,7 +100,10 @@ fn layout(geom: tauri::State<'_, Arc<Mutex<Geom>>>) -> Layout {
 }
 
 const WIN_W: f64 = 460.0;
-const WIN_H: f64 = 300.0;
+/// The tallest the panel may grow beyond its usual height.
+const MAX_EXTRA: f64 = 400.0;
+/// The window is always tall enough for the grown panel; the unused part is see-through.
+const WIN_H: f64 = 300.0 + MAX_EXTRA;
 const PANEL_W: f64 = 440.0;
 const PANEL_H: f64 = 252.0;
 /// The pointer must rest on the notch this long before the panel opens, so a pass across
@@ -227,9 +242,9 @@ mod glass {
 
     /// 0 = tucked into the notch (invisible), 1 = a one-line strip under the notch,
     /// 2 = the full panel, 3 = "wings": the notch made a little wider on both sides.
-    fn frame(shape: u8, win_w: f64, win_h: f64, notch: (f64, f64)) -> NSRect {
+    fn frame(shape: u8, win_w: f64, win_h: f64, notch: (f64, f64), extra: f64) -> NSRect {
         let (w, h) = match shape {
-            2 => (PANEL_W, PANEL_H),
+            2 => (PANEL_W, PANEL_H + extra),
             1 => super::peek_size(notch),
             3 => (notch.0 + 2.0 * super::WING, notch.1),
             _ => notch,
@@ -242,7 +257,7 @@ mod glass {
     pub unsafe fn install(ns_window: *mut AnyObject, win_w: f64, win_h: f64) -> *mut AnyObject {
         unsafe {
             let content: *mut AnyObject = msg_send![ns_window, contentView];
-            let rect = frame(0, win_w, win_h, (190.0, 34.0));
+            let rect = frame(0, win_w, win_h, (190.0, 34.0), 0.0);
             let view: *mut AnyObject = if let Some(cls) = AnyClass::get(c"NSGlassEffectView") {
                 let v: *mut AnyObject = msg_send![cls, alloc];
                 let v: *mut AnyObject = msg_send![v, initWithFrame: rect];
@@ -281,7 +296,7 @@ mod glass {
     }
 
     /// Moves the glass to a shape: grows it out of the notch, or draws it back in.
-    pub unsafe fn set_shape(view: *mut AnyObject, shape: u8, growing: bool, win_w: f64, win_h: f64, notch: (f64, f64)) {
+    pub unsafe fn set_shape(view: *mut AnyObject, shape: u8, growing: bool, win_w: f64, win_h: f64, notch: (f64, f64), extra: f64) {
         let open = growing;
         unsafe {
             let Some(ctx_cls) = AnyClass::get(c"NSAnimationContext") else { return };
@@ -314,7 +329,7 @@ mod glass {
                 let _: () = msg_send![view, setCornerRadius: radius];
             }
             let animator: *mut AnyObject = msg_send![view, animator];
-            let _: () = msg_send![animator, setFrame: frame(shape, win_w, win_h, notch)];
+            let _: () = msg_send![animator, setFrame: frame(shape, win_w, win_h, notch, extra)];
             let _: () = msg_send![animator, setAlphaValue: if shape > 0 { 1.0f64 } else { 0.0f64 }];
             let _: () = msg_send![ctx_cls, endGrouping];
         }
@@ -376,6 +391,7 @@ pub fn run() {
             is_expanded,
             layout,
             set_pinned,
+            set_panel_extra,
             tour_demo,
             dev::ports,
             dev::stop_port,
@@ -451,6 +467,7 @@ pub fn run() {
                 pinned: AtomicBool::new(false),
                 wings: AtomicBool::new(false),
                 music: AtomicBool::new(false),
+                extra: std::sync::atomic::AtomicU32::new(0),
             });
             app.manage(signals.clone());
             if std::env::var_os("ISLAND_TOUR").is_some() {
@@ -503,6 +520,7 @@ pub fn run() {
                     let mut outside_since: Option<Instant> = None;
                     let mut last_needed = Instant::now();
                     let mut last_geom_check = Instant::now();
+                    let mut extra = 0.0f64;
                     let (mut shape, mut peek_text, mut attention, mut wings) = (0u8, None::<(String, Option<f32>)>, false, (false, false));
                     let mut drag_baseline = 0isize;
                     loop {
@@ -530,7 +548,7 @@ pub fn run() {
                         let near = down < 80.0 && dx < PANEL_W;
                         let on_notch = force || (dx <= g.notch_w / 2.0 + TRIGGER_PAD && (-1.0..=g.notch_h + 2.0).contains(&down));
                         let pinned = signals.pinned.load(Ordering::Relaxed);
-                        let on_panel = force || pinned || (dx <= PANEL_W / 2.0 + KEEP_MARGIN && (-1.0..=PANEL_H + KEEP_MARGIN).contains(&down));
+                        let on_panel = force || pinned || (dx <= PANEL_W / 2.0 + KEEP_MARGIN && (-1.0..=PANEL_H + extra + KEEP_MARGIN).contains(&down));
                         // A file dragged up to the notch opens the panel at once, so it can be dropped.
                         let drag = near && screen::dragging(&mut drag_baseline);
                         let drag_on_notch = drag && dx <= g.notch_w / 2.0 + 40.0 && down <= g.notch_h + 14.0;
@@ -603,12 +621,14 @@ pub fn run() {
                         }
 
                         let want = if open { 2 } else if peek_text.is_some() { 1 } else if wings.0 || wings.1 { 3 } else { 0 };
-                        if want != shape {
+                        let extra_now = f64::from(signals.extra.load(Ordering::Relaxed));
+                        if want != shape || (want == 2 && extra_now != extra) {
                             let size = |s: u8| match s { 2 => 3, 1 => 2, 3 => 1, _ => 0 };
-                            let growing = size(want) > size(shape);
+                            let growing = size(want) > size(shape) || (want == shape && extra_now > extra);
                             shape = want;
+                            extra = extra_now;
                             on_main(Box::new(move || unsafe {
-                                glass::set_shape(glass_view as *mut _, want, growing, WIN_W, WIN_H, notch)
+                                glass::set_shape(glass_view as *mut _, want, growing, WIN_W, WIN_H, notch, extra_now)
                             }));
                         }
 
