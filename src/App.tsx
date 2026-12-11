@@ -22,6 +22,7 @@ type Layout2 = Layout & { wing: number };
 type Port = { pid: number; name: string; port: number; local_only: boolean };
 type Ports = { lights: { name: string; port: number; up: boolean }[]; ports: Port[] };
 type TopApp = { pid: number; name: string; cpu: number; mem_mb: number };
+type Memory = { used_gb: number; total_gb: number; swap_gb: number; apps: { pid: number; name: string; mem_mb: number; count: number }[] };
 type Git = { branch: string; ahead: number; behind: number; changed: number; pr: string | null; run: { name: string; status: string; conclusion: string } | null };
 type Output = { id: number; name: string; current: boolean };
 
@@ -93,6 +94,10 @@ const sample = {
     ports: (new URLSearchParams(location.search).has("many") ? [3000, 3001, 5173, 7777, 8000, 8080, 8888, 8899, 9229, 11434, 5432, 6379] : [3000, 8080, 8000]).map((port, i) => ({ pid: 11 + i, name: ["node", "llama-server", "python3"][i % 3], port, local_only: i % 3 !== 2 })),
   } as Ports,
   apps: [{ pid: 21, name: "Sample App", cpu: 84.2, mem_mb: 1220 }, { pid: 22, name: "Browser Helper", cpu: 31.5, mem_mb: 640 }, { pid: 23, name: "node", cpu: 12.1, mem_mb: 210 }] as TopApp[],
+  memory: {
+    used_gb: 17.6, total_gb: 36, swap_gb: 0.4,
+    apps: [["Browser Helper", 5210, 14], ["Sample App", 2840, 1], ["Code Helper", 1930, 9], ["node", 1210, 6], ["WindowServer", 880, 1], ["Music", 420, 1], ["Terminal", 310, 1]].map(([name, mem_mb, count], i) => ({ pid: 40 + i, name, mem_mb, count })),
+  } as Memory,
   git: { branch: "main", ahead: 1, behind: 0, changed: 3, pr: "#12 Add the settings page", run: { name: "CI", status: "completed", conclusion: "success" } } as Git,
   outputs: [{ id: 1, name: "MacBook Pro Speakers", current: true }, { id: 2, name: "Headphones", current: false }] as Output[],
 };
@@ -283,7 +288,7 @@ export default function App() {
           </div>
           {notice && <p className="-my-1.5 truncate px-1 text-center text-[11px] text-neutral-200" aria-live="polite">{notice}</p>}
 
-          {tab === "info" && <Info open={open} stats={stats} />}
+          {tab === "info" && <Info open={open} stats={stats} grow={grow} />}
           {tab === "dev" && <Dev open={open} grow={grow} />}
           {tab === "clip" && <ClipTab open={open} />}
           {tab === "music" && <Music open={open} />}
@@ -392,7 +397,11 @@ const clockFmt = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "
 const dateFmt = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" });
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
-function Info({ open, stats }: { open: boolean; stats: Stats | null }) {
+const size = (mb: number) => (mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`);
+
+function Info({ open, stats, grow }: { open: boolean; stats: Stats | null; grow: (px: number) => void }) {
+  const listBox = useRef<HTMLDivElement>(null);
+  const [memory, setMemory] = useState<Memory | null>(null);
   const [now, setNow] = useState(() => new Date());
   const [left, setLeft] = useState<number | null>(null);
   // The clock and the timer readout only tick while the panel is open.
@@ -403,10 +412,45 @@ function Info({ open, stats }: { open: boolean; stats: Stats | null }) {
   const start = (min: number) => call<number>("timer_start", { secs: min * 60 }, min * 60).then(setLeft);
   const [event, setEvent] = useState<NextEvent | null>(null);
   useWhile(open, 30000, () => call<NextEvent>("next_event", undefined, sample.event).then(setEvent));
-  const [showApps, setShowApps] = useState(false);
+  const [showApps, setShowApps] = useState<false | "cpu" | "mem">(false);
   const [apps, setApps] = useState<TopApp[]>([]);
   const [appNote, setAppNote] = useState("");
-  useWhile(open && showApps, 2000, () => call<TopApp[]>("top_apps", undefined, sample.apps).then(setApps));
+  useWhile(open && showApps === "cpu", 2000, () => call<TopApp[]>("top_apps", undefined, sample.apps).then(setApps));
+  useWhile(open && showApps === "mem", 3000, () => call<Memory>("top_memory", undefined, sample.memory).then(setMemory));
+  useGrow(listBox, open && showApps === "mem", memory, grow);
+
+  if (showApps === "mem") {
+    const most = memory?.apps[0]?.mem_mb || 1;
+    return (
+      <div className="flex min-h-0 flex-1 flex-col gap-1.5 px-1">
+        <div className="flex items-center justify-between gap-2 text-[11px] text-neutral-300">
+          <span className="min-w-0 truncate" aria-live="polite">
+            {appNote || (memory ? `${memory.used_gb.toFixed(1)} of ${Math.round(memory.total_gb)} GB in use${memory.swap_gb >= 0.1 ? ` · ${memory.swap_gb.toFixed(1)} GB swapped to disk` : ""}` : "Loading…")}
+          </span>
+          <Pill onClick={() => { setShowApps(false); setAppNote(""); }}>Back</Pill>
+        </div>
+        <div ref={listBox} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <ul className="flex flex-col gap-1">
+            {memory?.apps.map((a) => (
+              <li key={a.name} className={`${rowClass} relative overflow-hidden`}>
+                <span aria-hidden="true" className="absolute inset-y-0 left-0 origin-left bg-white/[0.09]" style={{ width: "100%", transform: `scaleX(${a.mem_mb / most})` }} />
+                <span className="relative min-w-0 flex-1 truncate text-[12px]" translate="no">
+                  {a.name}
+                  {a.count > 1 && <span className="text-neutral-400"> · {a.count} processes</span>}
+                </span>
+                <span className="relative w-16 shrink-0 text-right font-mono text-[11px] tabular-nums">{size(a.mem_mb)}</span>
+                {a.count === 1 ? (
+                  <Pill label={`Quit ${a.name}`} onClick={() => confirmThen(`quit-${a.pid}`, setAppNote, `Press Quit again to quit ${a.name}`, () => call("quit_app", { pid: a.pid }).catch((e) => setAppNote(String(e))))}>Quit</Pill>
+                ) : (
+                  <span className="invisible shrink-0" aria-hidden="true" inert><Pill onClick={() => {}}>Quit</Pill></span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    );
+  }
 
   if (showApps) {
     return (
@@ -439,10 +483,12 @@ function Info({ open, stats }: { open: boolean; stats: Stats | null }) {
         </span>
       </div>
       <div className="grid grid-cols-3 gap-2.5">
-        <button type="button" className="rounded-[14px] text-left outline-none transition-colors hover:bg-white/[0.08] focus-visible:ring-2 focus-visible:ring-white/70" title="Show the busiest apps" onClick={() => setShowApps(true)}>
+        <button type="button" className="rounded-[14px] text-left outline-none transition-colors hover:bg-white/[0.08] focus-visible:ring-2 focus-visible:ring-white/70" title="Show the busiest apps" onClick={() => setShowApps("cpu")}>
           <Tile label="CPU ›" value={stats ? `${Math.round(stats.cpu)}%` : "…"} />
         </button>
-        <Tile label="MEM" value={stats ? `${Math.round(stats.mem)}%` : "…"} />
+        <button type="button" className="rounded-[14px] text-left outline-none transition-colors hover:bg-white/[0.08] focus-visible:ring-2 focus-visible:ring-white/70" title="Show what is using memory" onClick={() => setShowApps("mem")}>
+          <Tile label="MEM ›" value={stats ? `${Math.round(stats.mem)}%` : "…"} />
+        </button>
         <Tile label="SSD free" value={stats ? `${Math.round(stats.disk_free_gb)}G` : "…"} />
       </div>
       {event && event.access !== "denied" && (

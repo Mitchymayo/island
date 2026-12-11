@@ -130,6 +130,56 @@ pub fn top_apps(procs: tauri::State<'_, Procs>) -> Vec<App> {
     list
 }
 
+#[derive(serde::Serialize)]
+pub struct MemApp {
+    /// The biggest process of the group; only used to quit a single-process app.
+    pid: u32,
+    name: String,
+    mem_mb: u64,
+    /// How many processes share this name (browsers and editors run many helpers).
+    count: u32,
+}
+
+#[derive(serde::Serialize)]
+pub struct Memory {
+    used_gb: f64,
+    total_gb: f64,
+    swap_gb: f64,
+    apps: Vec<MemApp>,
+}
+
+/// What is using memory: totals, and the ten biggest users with helper processes of the
+/// same name added together.
+#[tauri::command(async)]
+pub fn top_memory(procs: tauri::State<'_, Procs>) -> Memory {
+    let mut guard = procs.0.lock().unwrap();
+    guard.0.refresh_processes(ProcessesToUpdate::All, true);
+    guard.0.refresh_memory();
+    let mut groups: std::collections::HashMap<String, (u32, u64, u64, u32)> = std::collections::HashMap::new();
+    for (pid, p) in guard.0.processes() {
+        let mem = p.memory();
+        let g = groups.entry(p.name().to_string_lossy().into_owned()).or_insert((pid.as_u32(), 0, 0, 0));
+        if mem > g.1 {
+            (g.0, g.1) = (pid.as_u32(), mem);
+        }
+        g.2 += mem;
+        g.3 += 1;
+    }
+    let mut apps: Vec<MemApp> =
+        groups.into_iter().map(|(name, (pid, _, total, count))| MemApp { pid, name, mem_mb: total / 1_048_576, count }).collect();
+    apps.sort_by(|a, b| b.mem_mb.cmp(&a.mem_mb).then_with(|| a.name.cmp(&b.name)));
+    apps.truncate(10);
+    // Only single-process entries can be quit from the list.
+    guard.1 = apps.iter().filter(|a| a.count == 1).map(|a| a.pid).collect();
+    const GB: f64 = 1_073_741_824.0;
+    Memory {
+        used_gb: guard.0.used_memory() as f64 / GB,
+        total_gb: guard.0.total_memory() as f64 / GB,
+        swap_gb: guard.0.used_swap() as f64 / GB,
+        apps,
+    }
+}
+
 /// Asks one of the listed apps to quit. macOS refuses for processes that are not yours.
 #[tauri::command(async)]
 pub fn quit_app(pid: u32, procs: tauri::State<'_, Procs>) -> Result<(), String> {

@@ -482,6 +482,7 @@ pub fn run() {
             dev::ports,
             dev::stop_port,
             dev::top_apps,
+            dev::top_memory,
             dev::quit_app,
             dev::set_project,
             dev::git_state,
