@@ -60,3 +60,7 @@ A personal project, shared as is. Tested on one MacBook Pro. Not tested with a s
 
 - Glass controls adapted from the liquid-glass components by Bilal Abdullah Gürşen (MIT, license in `src/components/liquid-glass`).
 - Drag-out uses [tauri-plugin-dragout](https://crates.io/crates/tauri-plugin-dragout) (MIT).
+
+## License
+
+MIT. See `LICENSE`.
