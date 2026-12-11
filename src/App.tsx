@@ -168,6 +168,8 @@ export default function App() {
   const [layout, setLayout] = useState<Layout2>({ notch_w: 190, notch_h: 32, peek_w: 300, wing: 64 });
   const [peek, setPeek] = useState<[string, number | null] | null>(null);
   const [attention, setAttention] = useState(false);
+  // A browser download in progress: shown as a thin line under the closed notch.
+  const [download, setDownload] = useState<{ name: string; fraction: number; count: number } | null>(null);
   // Held open by a deep press (Force Touch) on the top of the panel.
   const [held, setHeld] = useState(false);
   const heldRef = useRef(held);
@@ -187,6 +189,7 @@ export default function App() {
       listen<Stats>("island-stats", (e) => setStats(e.payload)),
       listen<[string, number | null] | null>("island-peek", (e) => setPeek(e.payload)),
       listen<boolean>("island-attention", (e) => setAttention(e.payload)),
+      listen<{ name: string; fraction: number; count: number } | null>("island-download", (e) => setDownload(e.payload)),
       listen<boolean>("island-held", (e) => setHeld(e.payload)),
       listen("island-layout", readLayout),
       listen<[boolean, boolean]>("island-wings", (e) => setWings(e.payload)),
@@ -321,6 +324,9 @@ export default function App() {
           </span>
         )}
       </div>
+      <span className="download" data-show={!!download && !open && !peek} data-known={!!download && download.fraction >= 0} style={{ width: Math.min(layout.notch_w * 0.6, 120) }} aria-hidden="true">
+        <span style={{ transform: `scaleX(${download && download.fraction >= 0 ? download.fraction : 1})` }} />
+      </span>
       <span className="attention" data-show={attention && !open && !peek} style={{ width: Math.min(layout.notch_w * 0.3, 56) }} aria-hidden="true" />
 
       <span className="wing" data-show={wings[0] && !open && !peek && wingLeft != null} style={{ width: layout.wing, left: `calc(50% - ${layout.notch_w / 2 + layout.wing}px)`, height: top }}>{wingLeft != null ? mmss(wingLeft) : ""}</span>

@@ -21,6 +21,12 @@ body { text-shadow: 0 1px 2px rgb(0 0 0 / 0.35); font-family: -apple-system, "SF
 .peek[data-show="true"] { opacity: 1; transition: opacity 260ms 160ms; }
 .attention { position: absolute; top: calc(var(--notch-h, 32px) + 4px); height: 3px; border-radius: 2px; background: #fff; box-shadow: 0 0 8px rgb(255 255 255 / 0.7); opacity: 0; pointer-events: none; }
 .attention[data-show="true"] { animation: attention-pulse 2.2s ease-in-out infinite; }
+/* Browser download progress: a hairline under the closed notch. It fills as the file
+   arrives, and breathes slowly while the size is not known yet. */
+.download { position: absolute; top: calc(var(--notch-h, 32px) + 2px); height: 2px; border-radius: 1px; background: rgb(255 255 255 / 0.22); overflow: hidden; opacity: 0; transition: opacity 160ms; pointer-events: none; }
+.download[data-show="true"] { opacity: 1; transition: opacity 260ms 120ms; }
+.download > span { display: block; height: 100%; background: #fff; transform-origin: left; transition: transform 400ms linear; }
+.download[data-known="false"] > span { animation: attention-pulse 2.2s ease-in-out infinite; }
 @keyframes attention-pulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 0.95; } }
 
 /* The deep-press mark under the notch: it widens with the pressure and stays while the panel is held open. */
@@ -57,6 +63,7 @@ select option { background: #1c1c1e; color: #fff; }
   .status-busy { animation: none; }
   .island { transition: none; }
   .bars i { animation: none; transform: scaleY(0.6); }
+  .download > span { animation: none; transition: none; }
   .attention[data-show="true"] { animation: none; opacity: 0.9; }
 }
 

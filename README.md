@@ -13,7 +13,7 @@ Built with Rust and [Tauri](https://tauri.app), with a React panel drawn over Ap
 - **Shelf:** drag files to the notch to hold them, then drag them out anywhere.
 - **More:** quick note, grab text or a QR code from the screen, speed test, prompter, keep awake, start at login, and a view to hide or reorder tabs.
 
-While the panel is closed, short lines appear under the notch: volume, a finished timer, a command that finished, a Claude Code session that is waiting, an event starting in 5 minutes.
+While the panel is closed, short lines appear under the notch: volume, a finished timer, a command that finished, a Claude Code session that is waiting, an event starting in 5 minutes. While a browser downloads into Downloads, a thin line under the notch fills as the file arrives.
 
 The window is click-through until it opens, so anything under the notch stays usable.
 

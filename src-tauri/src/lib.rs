@@ -13,6 +13,7 @@ use tauri::{Emitter, Manager};
 mod actions;
 mod calendar;
 mod dev;
+mod downloads;
 mod extras;
 mod features;
 mod storage;
@@ -26,6 +27,8 @@ pub struct Signals {
     /// Extra height the open panel asked for, so a long list fits without scrolling.
     extra: std::sync::atomic::AtomicU32,
     attention: AtomicBool,
+    /// A browser download is running; the closed notch shows its progress.
+    pub downloading: AtomicBool,
     /// Held open by the keyboard shortcut, a focused text field or the prompter.
     pinned: AtomicBool,
     /// Something to show beside the closed notch (a running timer).
@@ -572,6 +575,7 @@ pub fn run() {
                 pinned: AtomicBool::new(false),
                 wings: AtomicBool::new(false),
                 held: AtomicBool::new(false),
+                downloading: AtomicBool::new(false),
                 music: AtomicBool::new(false),
                 extra: std::sync::atomic::AtomicU32::new(0),
             });
@@ -608,6 +612,8 @@ pub fn run() {
                 }
             }
             features::start(app.handle().clone(), signals.clone());
+            downloads::subscribe();
+            downloads::start(app.handle().clone(), signals.clone());
 
             // Hover. The window stays off screen while closed and comes forward the moment
             // the pointer reaches the notch, so the page is awake by the time it opens.
@@ -742,7 +748,7 @@ pub fn run() {
                             wings = wings_now;
                             let _ = app.emit("island-wings", wings);
                         }
-                        let needed = open || on_notch || peek_text.is_some() || attention || wings.0 || wings.1;
+                        let needed = open || on_notch || peek_text.is_some() || attention || wings.0 || wings.1 || signals.downloading.load(Ordering::Relaxed);
                         if needed {
                             last_needed = Instant::now();
                             if !shown {
