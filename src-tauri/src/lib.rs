@@ -15,6 +15,7 @@ mod calendar;
 mod dev;
 mod extras;
 mod features;
+mod storage;
 
 /// Short messages and the "needs you" mark that other threads ask the notch to show.
 pub struct Signals {
@@ -29,9 +30,14 @@ pub struct Signals {
     pinned: AtomicBool,
     /// Something to show beside the closed notch (a running timer).
     wings: AtomicBool,
+    /// Held open by a deep press (Force Touch) on the top of the panel.
+    held: AtomicBool,
 }
 
 impl Signals {
+    pub fn set_held(&self, on: bool) {
+        self.held.store(on, Ordering::Relaxed);
+    }
     /// How much taller than usual the open panel should be, in points.
     pub fn set_extra(&self, px: f64) {
         self.extra.store(px.clamp(0.0, MAX_EXTRA).round() as u32, Ordering::Relaxed);
@@ -82,6 +88,12 @@ fn tour_demo() -> bool {
 #[tauri::command]
 fn set_pinned(on: bool, signals: tauri::State<'_, Arc<Signals>>) {
     signals.set_pinned(on);
+}
+
+/// A deep press on the top of the panel holds it open; another one lets it go.
+#[tauri::command]
+fn set_held(on: bool, signals: tauri::State<'_, Arc<Signals>>) {
+    signals.set_held(on);
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -477,6 +489,7 @@ pub fn run() {
             is_expanded,
             layout,
             set_pinned,
+            set_held,
             set_panel_extra,
             tour_demo,
             dev::ports,
@@ -484,6 +497,8 @@ pub fn run() {
             dev::top_apps,
             dev::top_memory,
             dev::quit_app,
+            storage::storage_use,
+            storage::storage_reveal,
             dev::set_project,
             dev::git_state,
             extras::audio_outputs,
@@ -556,6 +571,7 @@ pub fn run() {
                 attention: AtomicBool::new(false),
                 pinned: AtomicBool::new(false),
                 wings: AtomicBool::new(false),
+                held: AtomicBool::new(false),
                 music: AtomicBool::new(false),
                 extra: std::sync::atomic::AtomicU32::new(0),
             });
@@ -577,7 +593,9 @@ pub fn run() {
                         if event.state() != ShortcutState::Pressed {
                             return;
                         }
-                        let on = !signals.pinned.load(Ordering::Relaxed);
+                        // The shortcut also lets go of a panel held open by a deep press.
+                        let on = !(signals.pinned.load(Ordering::Relaxed) || signals.held.load(Ordering::Relaxed));
+                        signals.set_held(false);
                         signals.set_pinned(on);
                         if on {
                             let _ = app.run_on_main_thread(move || unsafe { screen::focus(ns as *mut _) });
@@ -616,6 +634,7 @@ pub fn run() {
                     let mut closed_at: Option<Instant> = None;
                     let (mut shape, mut peek_text, mut attention, mut wings) = (0u8, None::<(String, Option<f32>)>, false, (false, false));
                     let mut drag_baseline = 0isize;
+                    let mut held = false;
                     loop {
                         // Follow display changes, sleep and wake, and a lid that opens or closes.
                         if last_geom_check.elapsed() > Duration::from_secs(2) {
@@ -656,7 +675,18 @@ pub fn run() {
                             && dx <= PANEL_W / 2.0
                             && (-4.0..=PANEL_H + extra).contains(&down);
                         let pinned = signals.pinned.load(Ordering::Relaxed);
-                        let on_panel = force || pinned || (dx <= PANEL_W / 2.0 + KEEP_MARGIN && (-4.0..=PANEL_H + extra + KEEP_MARGIN).contains(&down));
+                        let over_panel = dx <= PANEL_W / 2.0 + KEEP_MARGIN && (-4.0..=PANEL_H + extra + KEEP_MARGIN).contains(&down);
+                        // A deep press holds the panel open; a click anywhere else lets it go.
+                        if signals.held.load(Ordering::Relaxed) && !over_panel && screen::pressed() {
+                            signals.set_held(false);
+                        }
+                        let held_now = signals.held.load(Ordering::Relaxed);
+                        if held_now != held {
+                            held = held_now;
+                            let _ = app.emit("island-held", held);
+                        }
+                        let pinned = pinned || held;
+                        let on_panel = force || pinned || over_panel;
                         // A file dragged up to the notch opens the panel at once, so it can be dropped.
                         let drag = near && screen::dragging(&mut drag_baseline);
                         let drag_on_notch = drag && dx <= g.notch_w / 2.0 + 40.0 && down <= g.notch_h + 14.0;
