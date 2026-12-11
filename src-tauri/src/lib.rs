@@ -108,13 +108,20 @@ const PANEL_W: f64 = 440.0;
 const PANEL_H: f64 = 252.0;
 /// The pointer must rest on the notch this long before the panel opens, so a pass across
 /// the menu bar does not open it.
-const OPEN_DWELL: Duration = Duration::from_millis(250);
+const OPEN_DWELL: Duration = Duration::from_millis(400);
+/// The panel opens sooner than OPEN_DWELL once the pointer has come to rest on the notch
+/// for this long. A pointer that is only passing through never rests.
+const REST_DWELL: Duration = Duration::from_millis(140);
+/// Slower than this, in points per second, counts as resting.
+const REST_SPEED: f64 = 90.0;
+/// Coming back onto the panel this soon after it started closing reopens it at once.
+const REENTRY: Duration = Duration::from_millis(280);
 /// The pointer must be away this long before the panel closes.
 const CLOSE_DELAY: Duration = Duration::from_millis(300);
 /// Extra room around the notch that counts as "on the notch", and around the open panel
 /// that still counts as "on the panel".
 const TRIGGER_PAD: f64 = 5.0;
-const KEEP_MARGIN: f64 = 50.0;
+const KEEP_MARGIN: f64 = 20.0;
 /// The closed window is taken off screen this long after the close animation starts, so
 /// the web view can sleep.
 const HIDE_AFTER: Duration = Duration::from_millis(450);
@@ -288,6 +295,13 @@ mod glass {
                 v
             };
             let _: () = msg_send![view, setAlphaValue: 0.0f64];
+            {
+                // The spring starts from the tucked-away shape, so the first opening is animated too.
+                let mut s = SPRING.lock().unwrap();
+                s.now = [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height, 0.0, 12.0];
+                s.goal = s.now;
+                s.placed = true;
+            }
             let nil: *mut AnyObject = std::ptr::null_mut();
             // NSWindowBelow = -1: behind every other subview, the web view included.
             let _: () = msg_send![content, addSubview: view, positioned: -1isize, relativeTo: nil];
@@ -295,43 +309,115 @@ mod glass {
         }
     }
 
-    /// Moves the glass to a shape: grows it out of the notch, or draws it back in.
-    pub unsafe fn set_shape(view: *mut AnyObject, shape: u8, growing: bool, win_w: f64, win_h: f64, notch: (f64, f64), extra: f64) {
-        let open = growing;
+    /// The glass's place, size, opacity and corner radius, moved by a spring. A spring keeps
+    /// its speed when the goal changes, so leaving while the panel is still opening turns
+    /// it around smoothly; a timed curve would restart and jerk. Critically damped: it
+    /// never overshoots.
+    struct Spring {
+        /// x, y, width, height, opacity, corner radius.
+        now: [f64; 6],
+        speed: [f64; 6],
+        goal: [f64; 6],
+        /// Roughly how long a move takes to look finished, in seconds.
+        response: f64,
+        moving: bool,
+        placed: bool,
+    }
+    static SPRING: std::sync::Mutex<Spring> =
+        std::sync::Mutex::new(Spring { now: [0.0; 6], speed: [0.0; 6], goal: [0.0; 6], response: 0.34, moving: false, placed: false });
+    static DRIVER: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
+
+    const OPEN_RESPONSE: f64 = 0.34;
+    const CLOSE_RESPONSE: f64 = 0.27;
+
+    fn reduce_motion() -> bool {
         unsafe {
-            let Some(ctx_cls) = AnyClass::get(c"NSAnimationContext") else { return };
-            let reduce = {
-                let ws_cls = AnyClass::get(c"NSWorkspace").expect("NSWorkspace");
-                let ws: *mut AnyObject = msg_send![ws_cls, sharedWorkspace];
-                let r: bool = msg_send![ws, accessibilityDisplayShouldReduceMotion];
-                r
-            };
-            let _: () = msg_send![ctx_cls, beginGrouping];
-            let ctx: *mut AnyObject = msg_send![ctx_cls, currentContext];
-            let secs: f64 = if reduce { 0.0 } else if open { 0.42 } else { 0.30 };
-            let _: () = msg_send![ctx, setDuration: secs];
-            if let Some(tf) = AnyClass::get(c"CAMediaTimingFunction") {
-                // Fast start, long soft landing, no overshoot.
-                // The selector has unnamed parts ("::::"), which the message macro cannot
-                // spell, so this one call goes through the runtime directly.
-                let sel = objc2::runtime::Sel::register(c"functionWithControlPoints::::");
-                let send: unsafe extern "C" fn(*const AnyClass, objc2::runtime::Sel, f32, f32, f32, f32) -> *mut AnyObject =
-                    std::mem::transmute(objc2::ffi::objc_msgSend as unsafe extern "C-unwind" fn());
-                let f = send(tf, sel, 0.22, 1.0, 0.36, 1.0);
-                let _: () = msg_send![ctx, setTimingFunction: f];
-            }
-            if view.is_null() {
-                return;
-            }
+            let Some(ws_cls) = AnyClass::get(c"NSWorkspace") else { return false };
+            let ws: *mut AnyObject = msg_send![ws_cls, sharedWorkspace];
+            msg_send![ws, accessibilityDisplayShouldReduceMotion]
+        }
+    }
+
+    unsafe fn apply(view: *mut AnyObject, v: [f64; 6]) {
+        unsafe {
+            let rect = NSRect::new(NSPoint::new(v[0], v[1]), NSSize::new(v[2].max(1.0), v[3].max(1.0)));
+            let _: () = msg_send![view, setFrame: rect];
+            let _: () = msg_send![view, setAlphaValue: v[4].clamp(0.0, 1.0)];
             if AnyClass::get(c"NSGlassEffectView").is_some() {
-                // Corners sized to the shape: small for the strips, large for the panel.
-                let radius: f64 = match shape { 2 => RADIUS, 1 => 18.0, _ => 12.0 };
-                let _: () = msg_send![view, setCornerRadius: radius];
+                let _: () = msg_send![view, setCornerRadius: v[5].max(0.0)];
             }
-            let animator: *mut AnyObject = msg_send![view, animator];
-            let _: () = msg_send![animator, setFrame: frame(shape, win_w, win_h, notch, extra)];
-            let _: () = msg_send![animator, setAlphaValue: if shape > 0 { 1.0f64 } else { 0.0f64 }];
-            let _: () = msg_send![ctx_cls, endGrouping];
+        }
+    }
+
+    /// Starts the thread that moves the glass. It sleeps whenever the glass is at rest.
+    pub fn start_driver(app: tauri::AppHandle, view: usize) {
+        let handle = std::thread::spawn(move || {
+            let mut last = std::time::Instant::now();
+            loop {
+                let frame = {
+                    let mut s = SPRING.lock().unwrap();
+                    if !s.moving {
+                        drop(s);
+                        std::thread::park();
+                        last = std::time::Instant::now();
+                        continue;
+                    }
+                    // Long gaps (a stalled frame) are capped so the glass cannot jump.
+                    let dt = last.elapsed().as_secs_f64().min(0.05);
+                    last = std::time::Instant::now();
+                    let w = std::f64::consts::TAU / s.response;
+                    let decay = (-w * dt).exp();
+                    let mut settled = true;
+                    for i in 0..6 {
+                        let d = s.now[i] - s.goal[i];
+                        let k = s.speed[i] + w * d;
+                        s.now[i] = s.goal[i] + (d + k * dt) * decay;
+                        s.speed[i] = (s.speed[i] - k * w * dt) * decay;
+                        // Opacity runs 0 to 1, the rest are in points.
+                        let near = if i == 4 { 0.004 } else { 0.25 };
+                        if (s.now[i] - s.goal[i]).abs() > near || s.speed[i].abs() > near * 8.0 {
+                            settled = false;
+                        }
+                    }
+                    if settled {
+                        s.now = s.goal;
+                        s.speed = [0.0; 6];
+                        s.moving = false;
+                    }
+                    s.now
+                };
+                let _ = app.run_on_main_thread(move || unsafe { apply(view as *mut AnyObject, frame) });
+                std::thread::sleep(std::time::Duration::from_micros(8_300));
+            }
+        });
+        let _ = DRIVER.set(handle.thread().clone());
+    }
+
+    /// Sets where the glass should go: grown out of the notch, or drawn back in. The
+    /// spring carries it there from wherever it is now.
+    pub unsafe fn set_shape(view: *mut AnyObject, shape: u8, growing: bool, win_w: f64, win_h: f64, notch: (f64, f64), extra: f64) {
+        if view.is_null() {
+            return;
+        }
+        let rect = frame(shape, win_w, win_h, notch, extra);
+        let radius: f64 = match shape { 2 => RADIUS, 1 => 18.0, _ => 12.0 };
+        let goal = [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height, if shape > 0 { 1.0 } else { 0.0 }, radius];
+        let mut s = SPRING.lock().unwrap();
+        s.goal = goal;
+        s.response = if growing { OPEN_RESPONSE } else { CLOSE_RESPONSE };
+        if !s.placed || reduce_motion() {
+            // First placement, or Reduce Motion: go straight there.
+            s.placed = true;
+            s.now = goal;
+            s.speed = [0.0; 6];
+            s.moving = false;
+            unsafe { apply(view, goal) };
+            return;
+        }
+        s.moving = true;
+        drop(s);
+        if let Some(t) = DRIVER.get() {
+            t.unpark();
         }
     }
 }
@@ -458,6 +544,9 @@ pub fn run() {
                 glass::install(w, WIN_W, WIN_H) as usize
             };
 
+            #[cfg(target_os = "macos")]
+            glass::start_driver(app.handle().clone(), glass_view);
+
             let expanded = Arc::new(AtomicBool::new(false));
             app.manage(expanded.clone());
             app.manage(geom.clone());
@@ -521,6 +610,9 @@ pub fn run() {
                     let mut last_needed = Instant::now();
                     let mut last_geom_check = Instant::now();
                     let mut extra = 0.0f64;
+                    let mut last_pointer = (screen::pointer(), Instant::now());
+                    let mut rest_since: Option<Instant> = None;
+                    let mut closed_at: Option<Instant> = None;
                     let (mut shape, mut peek_text, mut attention, mut wings) = (0u8, None::<(String, Option<f32>)>, false, (false, false));
                     let mut drag_baseline = 0isize;
                     loop {
@@ -546,20 +638,35 @@ pub fn run() {
                         let dx = (px - g.cx).abs();
                         let down = g.top - py;
                         let near = down < 80.0 && dx < PANEL_W;
-                        let on_notch = force || (dx <= g.notch_w / 2.0 + TRIGGER_PAD && (-1.0..=g.notch_h + 2.0).contains(&down));
+                        // The top of the screen stops the pointer, so anything at or past the edge counts.
+                        let on_notch = force || (dx <= g.notch_w / 2.0 + TRIGGER_PAD && (-4.0..=g.notch_h + 2.0).contains(&down));
+                        // How fast the pointer is moving, to tell resting from passing through.
+                        let secs = last_pointer.1.elapsed().as_secs_f64().max(0.001);
+                        let speed = ((px - last_pointer.0.0).powi(2) + (py - last_pointer.0.1).powi(2)).sqrt() / secs;
+                        last_pointer = ((px, py), Instant::now());
+                        if on_notch && speed < REST_SPEED {
+                            rest_since.get_or_insert_with(Instant::now);
+                        } else {
+                            rest_since = None;
+                        }
+                        let rested = rest_since.is_some_and(|t| t.elapsed() >= REST_DWELL);
+                        // Still over where the panel was, just after it began to close.
+                        let came_back = closed_at.is_some_and(|t| t.elapsed() < REENTRY)
+                            && dx <= PANEL_W / 2.0
+                            && (-4.0..=PANEL_H + extra).contains(&down);
                         let pinned = signals.pinned.load(Ordering::Relaxed);
-                        let on_panel = force || pinned || (dx <= PANEL_W / 2.0 + KEEP_MARGIN && (-1.0..=PANEL_H + extra + KEEP_MARGIN).contains(&down));
+                        let on_panel = force || pinned || (dx <= PANEL_W / 2.0 + KEEP_MARGIN && (-4.0..=PANEL_H + extra + KEEP_MARGIN).contains(&down));
                         // A file dragged up to the notch opens the panel at once, so it can be dropped.
                         let drag = near && screen::dragging(&mut drag_baseline);
                         let drag_on_notch = drag && dx <= g.notch_w / 2.0 + 40.0 && down <= g.notch_h + 14.0;
                         let mut open = expanded.load(Ordering::Relaxed);
 
                         if !open {
-                            if on_notch || drag_on_notch || pinned {
+                            if on_notch || drag_on_notch || pinned || came_back {
                                 let since = *inside_since.get_or_insert_with(Instant::now);
                                 // A click on the notch opens at once; resting on it opens after the dwell.
                                 let clicked = on_notch && !drag && screen::pressed();
-                                if force || pinned || clicked || drag_on_notch || since.elapsed() >= OPEN_DWELL {
+                                if force || pinned || clicked || drag_on_notch || came_back || rested || since.elapsed() >= OPEN_DWELL {
                                     open = true;
                                     expanded.store(true, Ordering::Relaxed);
                                     outside_since = None;
@@ -573,6 +680,7 @@ pub fn run() {
                             outside_since = None;
                         } else if outside_since.get_or_insert_with(Instant::now).elapsed() >= CLOSE_DELAY {
                             open = false;
+                            closed_at = Some(Instant::now());
                             expanded.store(false, Ordering::Relaxed);
                             inside_since = None;
                             let _ = win.set_ignore_cursor_events(true);
@@ -633,7 +741,7 @@ pub fn run() {
                         }
 
                         // Quick while the pointer is near the top of the screen, slow otherwise.
-                        thread::sleep(Duration::from_millis(if open || shown || near { 30 } else { 100 }));
+                        thread::sleep(Duration::from_millis(if near && !open { 16 } else if open || shown { 30 } else { 100 }));
                     }
                 });
             }
