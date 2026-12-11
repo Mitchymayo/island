@@ -59,6 +59,9 @@ function loadTabPrefs(): TabPrefs {
   }
 }
 /** Calls the Rust side. In a plain browser it resolves with the sample value instead. */
+/** The web demo: the same panel in a browser, on sample data, with a drawn notch to hover. */
+const demo = !inTauri && new URLSearchParams(location.search).has("demo");
+
 function call<T>(cmd: string, args?: Record<string, unknown>, sample?: T): Promise<T> {
   return inTauri ? invoke<T>(cmd, args) : Promise.resolve(sample as T);
 }
@@ -96,7 +99,21 @@ const sample = {
 
 export default function App() {
   // In a plain browser (no Tauri) the panel stays open so the layout can be checked.
-  const [open, setOpen] = useState(!inTauri);
+  const [open, setOpen] = useState(!inTauri && !demo);
+  // Web demo only: open after a short rest on the drawn notch, close shortly after leaving.
+  const demoTimer = useRef(0);
+  const demoSoon = (to: boolean, ms: number) => { clearTimeout(demoTimer.current); demoTimer.current = window.setTimeout(() => setOpen(to), ms); };
+  useEffect(() => {
+    if (!demo) return;
+    document.documentElement.classList.add("demo");
+    const fit = () => { document.documentElement.style.zoom = String(Math.min(1, window.innerWidth / 460)); };
+    fit();
+    window.addEventListener("resize", fit);
+    // A tap outside the panel closes it, since touch has no "leave".
+    const away = (e: PointerEvent) => { if (!(e.target as Element).closest(".island, .demo-notch")) demoSoon(false, 0); };
+    document.addEventListener("pointerdown", away);
+    return () => { window.removeEventListener("resize", fit); document.removeEventListener("pointerdown", away); };
+  }, []);
   const [tab, setTabRaw] = useState<Tab>(() => (tabs.some((t) => t.value === localStorage.getItem("island.tab")) ? (localStorage.getItem("island.tab") as Tab) : "info"));
   const setTab = useCallback((t: Tab) => { setTabRaw(t); localStorage.setItem("island.tab", t); }, []);
   const [tabPrefs, setTabPrefsRaw] = useState(loadTabPrefs);
@@ -224,6 +241,21 @@ export default function App() {
 
   return (
     <div className="flex h-full justify-center" style={{ "--notch-h": `${top}px` } as React.CSSProperties}>
+      {demo && (
+        <>
+          <div className="demo-glass" data-open={open} style={{ "--extra": `${extra}px` } as React.CSSProperties} aria-hidden="true" />
+          <button
+            type="button"
+            className="demo-notch"
+            aria-label="Open the panel"
+            aria-expanded={open}
+            onPointerEnter={(e) => e.pointerType === "mouse" && demoSoon(true, 250)}
+            onPointerLeave={(e) => e.pointerType === "mouse" && !open && clearTimeout(demoTimer.current)}
+            onClick={() => demoSoon(true, 0)}
+          />
+          <p className="demo-hint" data-show={!open}>Rest the pointer on the notch, or tap it</p>
+        </>
+      )}
       {/* One line under the notch while the panel is closed. */}
       <div className="peek" data-show={!open && !!peek} style={{ width: layout.peek_w - 28 }} aria-live="polite">
         <span className="min-w-0 truncate">{peek?.[0]}</span>
@@ -241,7 +273,7 @@ export default function App() {
         <span className="bars"><i /><i /><i /><i /></span>
       </span>
 
-      <div className="island" data-open={open} inert={!open} ref={islandRef} onWheel={onWheel} style={{ "--extra": `${extra}px` } as React.CSSProperties}>
+      <div className="island" data-open={open} inert={!open} ref={islandRef} onWheel={onWheel} onPointerEnter={demo ? () => clearTimeout(demoTimer.current) : undefined} onPointerLeave={demo ? (e) => e.pointerType === "mouse" && demoSoon(false, 300) : undefined} style={{ "--extra": `${extra}px` } as React.CSSProperties}>
         {prompt != null ? (
           <Prompter text={prompt} onDone={() => { setPrompt(null); call("set_pinned", { on: false }); }} />
         ) : (
