@@ -1,0 +1,664 @@
+//! Notch island prototype. The Rust side owns the window (placement over the notch,
+//! click-through, hover detection) and the system stats; the web side draws the panel.
+
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use sysinfo::{Disks, System};
+use tauri::{Emitter, Manager};
+
+mod actions;
+mod calendar;
+mod dev;
+mod extras;
+mod features;
+
+/// Short messages and the "needs you" mark that other threads ask the notch to show.
+pub struct Signals {
+    /// Text, an optional 0 to 1 level drawn as a bar, and when it ends.
+    peek: Mutex<Option<(String, Option<f32>, Instant)>>,
+    /// The track is playing and "song by the notch" is on.
+    music: AtomicBool,
+    attention: AtomicBool,
+    /// Held open by the keyboard shortcut, a focused text field or the prompter.
+    pinned: AtomicBool,
+    /// Something to show beside the closed notch (a running timer).
+    wings: AtomicBool,
+}
+
+impl Signals {
+    pub fn set_pinned(&self, on: bool) {
+        self.pinned.store(on, Ordering::Relaxed);
+    }
+    pub fn set_wings(&self, on: bool) {
+        self.wings.store(on, Ordering::Relaxed);
+    }
+    /// Shows one line under the notch for a few seconds.
+    pub fn peek(&self, text: impl Into<String>) {
+        *self.peek.lock().unwrap() = Some((text.into(), None, Instant::now() + Duration::from_millis(4500)));
+    }
+    /// Shows a short line with a level bar, such as the volume.
+    pub fn level(&self, text: impl Into<String>, level: f32) {
+        *self.peek.lock().unwrap() = Some((text.into(), Some(level), Instant::now() + Duration::from_millis(1600)));
+    }
+    pub fn set_music(&self, on: bool) {
+        self.music.store(on, Ordering::Relaxed);
+    }
+    pub fn set_attention(&self, on: bool) {
+        self.attention.store(on, Ordering::Relaxed);
+    }
+}
+
+/// Size of the one-line strip, notch included.
+fn peek_size(notch: (f64, f64)) -> (f64, f64) {
+    ((notch.0 + 110.0).max(300.0), notch.1 + 30.0)
+}
+
+/// Room on each side of the closed notch for a short readout.
+const WING: f64 = 64.0;
+
+/// True when the app was started to play the walkthrough (ISLAND_TOUR=1).
+#[tauri::command]
+fn tour_demo() -> bool {
+    std::env::var_os("ISLAND_TOUR").is_some()
+}
+
+/// Keeps the panel open (or lets it close again) no matter where the pointer is.
+#[tauri::command]
+fn set_pinned(on: bool, signals: tauri::State<'_, Arc<Signals>>) {
+    signals.set_pinned(on);
+}
+
+#[derive(Clone, serde::Serialize)]
+struct Layout {
+    notch_w: f64,
+    notch_h: f64,
+    peek_w: f64,
+    wing: f64,
+}
+
+/// The notch size, so the page can keep its content clear of it.
+#[tauri::command]
+fn layout(geom: tauri::State<'_, Arc<Mutex<Geom>>>) -> Layout {
+    let g = *geom.lock().unwrap();
+    Layout { notch_w: g.notch_w, notch_h: g.notch_h, peek_w: peek_size((g.notch_w, g.notch_h)).0, wing: WING }
+}
+
+const WIN_W: f64 = 460.0;
+const WIN_H: f64 = 300.0;
+const PANEL_W: f64 = 440.0;
+const PANEL_H: f64 = 252.0;
+/// The pointer must rest on the notch this long before the panel opens, so a pass across
+/// the menu bar does not open it.
+const OPEN_DWELL: Duration = Duration::from_millis(250);
+/// The pointer must be away this long before the panel closes.
+const CLOSE_DELAY: Duration = Duration::from_millis(300);
+/// Extra room around the notch that counts as "on the notch", and around the open panel
+/// that still counts as "on the panel".
+const TRIGGER_PAD: f64 = 5.0;
+const KEEP_MARGIN: f64 = 50.0;
+/// The closed window is taken off screen this long after the close animation starts, so
+/// the web view can sleep.
+const HIDE_AFTER: Duration = Duration::from_millis(450);
+
+/// Where the notch is, in screen points with the origin at the bottom left (AppKit's way).
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Geom {
+    /// Centre of the notched screen, x.
+    cx: f64,
+    /// Top edge of the notched screen, y.
+    top: f64,
+    notch_w: f64,
+    notch_h: f64,
+}
+
+/// Screen lookups and window placement. All calls must be made on the main thread.
+#[cfg(target_os = "macos")]
+mod screen {
+    use super::{Geom, WIN_H, WIN_W};
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2_foundation::{NSEdgeInsets, NSPoint, NSRect, NSSize};
+
+    /// Finds the screen with a notch (the built-in display). Without one, uses the first
+    /// screen and a notch-sized strip in the middle of its menu bar.
+    pub unsafe fn geom() -> Option<Geom> {
+        unsafe {
+            let cls = AnyClass::get(c"NSScreen")?;
+            let screens: *mut AnyObject = msg_send![cls, screens];
+            let n: usize = msg_send![screens, count];
+            let mut fallback = None;
+            for i in 0..n {
+                let s: *mut AnyObject = msg_send![screens, objectAtIndex: i];
+                let f: NSRect = msg_send![s, frame];
+                let insets: NSEdgeInsets = msg_send![s, safeAreaInsets];
+                if insets.top > 0.0 {
+                    let l: NSRect = msg_send![s, auxiliaryTopLeftArea];
+                    let r: NSRect = msg_send![s, auxiliaryTopRightArea];
+                    let w = f.size.width - l.size.width - r.size.width;
+                    return Some(Geom {
+                        cx: f.origin.x + f.size.width / 2.0,
+                        top: f.origin.y + f.size.height,
+                        notch_w: if w > 60.0 { w } else { 190.0 },
+                        notch_h: insets.top,
+                    });
+                }
+                if fallback.is_none() {
+                    fallback = Some(Geom {
+                        cx: f.origin.x + f.size.width / 2.0,
+                        top: f.origin.y + f.size.height,
+                        notch_w: 190.0,
+                        notch_h: 30.0,
+                    });
+                }
+            }
+            fallback
+        }
+    }
+
+    /// Puts the window at the top centre of the notched screen.
+    pub unsafe fn place(ns_window: *mut AnyObject, g: &Geom) {
+        unsafe {
+            let rect = NSRect::new(NSPoint::new(g.cx - WIN_W / 2.0, g.top - WIN_H), NSSize::new(WIN_W, WIN_H));
+            let _: () = msg_send![ns_window, setFrame: rect, display: true];
+        }
+    }
+
+    /// True while something is being dragged with the mouse button held. `baseline` is the
+    /// drag pasteboard's change count from the last time the button was up.
+    pub fn dragging(baseline: &mut isize) -> bool {
+        objc2::rc::autoreleasepool(|_| unsafe {
+            let (Some(ev), Some(pb)) = (AnyClass::get(c"NSEvent"), AnyClass::get(c"NSPasteboard")) else { return false };
+            let buttons: usize = msg_send![ev, pressedMouseButtons];
+            let name = objc2_foundation::NSString::from_str("Apple CFPasteboard drag");
+            let board: *mut AnyObject = msg_send![pb, pasteboardWithName: &*name];
+            let count: isize = msg_send![board, changeCount];
+            if buttons & 1 == 0 {
+                *baseline = count;
+                return false;
+            }
+            count != *baseline
+        })
+    }
+
+    /// True while the main mouse button is held.
+    pub fn pressed() -> bool {
+        let Some(cls) = AnyClass::get(c"NSEvent") else { return false };
+        let buttons: usize = unsafe { msg_send![cls, pressedMouseButtons] };
+        buttons & 1 == 1
+    }
+
+    /// Makes Island the active app with its window ready for typing.
+    pub unsafe fn focus(ns_window: *mut AnyObject) {
+        unsafe {
+            if let Some(cls) = AnyClass::get(c"NSApplication") {
+                let app: *mut AnyObject = msg_send![cls, sharedApplication];
+                let _: () = msg_send![app, activateIgnoringOtherApps: true];
+            }
+            let nil: *mut AnyObject = std::ptr::null_mut();
+            let _: () = msg_send![ns_window, makeKeyAndOrderFront: nil];
+        }
+    }
+
+    /// The pointer, in the same coordinates as `Geom`. Safe from any thread.
+    pub fn pointer() -> (f64, f64) {
+        let Some(cls) = AnyClass::get(c"NSEvent") else { return (0.0, 0.0) };
+        let p: NSPoint = unsafe { msg_send![cls, mouseLocation] };
+        (p.x, p.y)
+    }
+}
+
+/// Apple's own glass, placed behind the web view, so the panel shows the desktop through it.
+/// All calls must be made on the main thread.
+#[cfg(target_os = "macos")]
+mod glass {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+    const PANEL_W: f64 = 440.0;
+    const PANEL_H: f64 = 252.0;
+    /// The view runs past the top of the window, so its top corners are cut off square.
+    const OVERHANG: f64 = 40.0;
+    const RADIUS: f64 = 30.0;
+
+    /// 0 = tucked into the notch (invisible), 1 = a one-line strip under the notch,
+    /// 2 = the full panel, 3 = "wings": the notch made a little wider on both sides.
+    fn frame(shape: u8, win_w: f64, win_h: f64, notch: (f64, f64)) -> NSRect {
+        let (w, h) = match shape {
+            2 => (PANEL_W, PANEL_H),
+            1 => super::peek_size(notch),
+            3 => (notch.0 + 2.0 * super::WING, notch.1),
+            _ => notch,
+        };
+        NSRect::new(NSPoint::new((win_w - w) / 2.0, win_h - h), NSSize::new(w, h + OVERHANG))
+    }
+
+    /// Adds the glass under the web view and returns it. Falls back to the older blur view
+    /// on systems without the glass class.
+    pub unsafe fn install(ns_window: *mut AnyObject, win_w: f64, win_h: f64) -> *mut AnyObject {
+        unsafe {
+            let content: *mut AnyObject = msg_send![ns_window, contentView];
+            let rect = frame(0, win_w, win_h, (190.0, 34.0));
+            let view: *mut AnyObject = if let Some(cls) = AnyClass::get(c"NSGlassEffectView") {
+                let v: *mut AnyObject = msg_send![cls, alloc];
+                let v: *mut AnyObject = msg_send![v, initWithFrame: rect];
+                // Frosted glass by default: see-through, but it blurs what is behind so text on
+                // the panel stays readable. ISLAND_GLASS=clear and ISLAND_TINT=0.0..1.0 let the
+                // look be compared without a rebuild.
+                let frosted = !std::env::var("ISLAND_GLASS").is_ok_and(|v| v == "clear");
+                let _: () = msg_send![v, setStyle: if frosted { 0isize } else { 1isize }];
+                let _: () = msg_send![v, setCornerRadius: RADIUS];
+                if let Some(color) = AnyClass::get(c"NSColor") {
+                    // A dark dim under the content keeps white text readable on clear glass.
+                    let dim = std::env::var("ISLAND_TINT").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.2);
+                    let tint: *mut AnyObject = msg_send![color, colorWithWhite: 0.0f64, alpha: dim];
+                    let _: () = msg_send![v, setTintColor: tint];
+                }
+                v
+            } else {
+                let cls = AnyClass::get(c"NSVisualEffectView").expect("NSVisualEffectView");
+                let v: *mut AnyObject = msg_send![cls, alloc];
+                let v: *mut AnyObject = msg_send![v, initWithFrame: rect];
+                let _: () = msg_send![v, setMaterial: 13isize]; // HUD window
+                let _: () = msg_send![v, setBlendingMode: 0isize]; // behind window
+                let _: () = msg_send![v, setState: 1isize]; // always active
+                let _: () = msg_send![v, setWantsLayer: true];
+                let layer: *mut AnyObject = msg_send![v, layer];
+                let _: () = msg_send![layer, setCornerRadius: RADIUS];
+                let _: () = msg_send![layer, setMasksToBounds: true];
+                v
+            };
+            let _: () = msg_send![view, setAlphaValue: 0.0f64];
+            let nil: *mut AnyObject = std::ptr::null_mut();
+            // NSWindowBelow = -1: behind every other subview, the web view included.
+            let _: () = msg_send![content, addSubview: view, positioned: -1isize, relativeTo: nil];
+            view
+        }
+    }
+
+    /// Moves the glass to a shape: grows it out of the notch, or draws it back in.
+    pub unsafe fn set_shape(view: *mut AnyObject, shape: u8, growing: bool, win_w: f64, win_h: f64, notch: (f64, f64)) {
+        let open = growing;
+        unsafe {
+            let Some(ctx_cls) = AnyClass::get(c"NSAnimationContext") else { return };
+            let reduce = {
+                let ws_cls = AnyClass::get(c"NSWorkspace").expect("NSWorkspace");
+                let ws: *mut AnyObject = msg_send![ws_cls, sharedWorkspace];
+                let r: bool = msg_send![ws, accessibilityDisplayShouldReduceMotion];
+                r
+            };
+            let _: () = msg_send![ctx_cls, beginGrouping];
+            let ctx: *mut AnyObject = msg_send![ctx_cls, currentContext];
+            let secs: f64 = if reduce { 0.0 } else if open { 0.42 } else { 0.30 };
+            let _: () = msg_send![ctx, setDuration: secs];
+            if let Some(tf) = AnyClass::get(c"CAMediaTimingFunction") {
+                // Fast start, long soft landing, no overshoot.
+                // The selector has unnamed parts ("::::"), which the message macro cannot
+                // spell, so this one call goes through the runtime directly.
+                let sel = objc2::runtime::Sel::register(c"functionWithControlPoints::::");
+                let send: unsafe extern "C" fn(*const AnyClass, objc2::runtime::Sel, f32, f32, f32, f32) -> *mut AnyObject =
+                    std::mem::transmute(objc2::ffi::objc_msgSend as unsafe extern "C-unwind" fn());
+                let f = send(tf, sel, 0.22, 1.0, 0.36, 1.0);
+                let _: () = msg_send![ctx, setTimingFunction: f];
+            }
+            if view.is_null() {
+                return;
+            }
+            if AnyClass::get(c"NSGlassEffectView").is_some() {
+                // Corners sized to the shape: small for the strips, large for the panel.
+                let radius: f64 = match shape { 2 => RADIUS, 1 => 18.0, _ => 12.0 };
+                let _: () = msg_send![view, setCornerRadius: radius];
+            }
+            let animator: *mut AnyObject = msg_send![view, animator];
+            let _: () = msg_send![animator, setFrame: frame(shape, win_w, win_h, notch)];
+            let _: () = msg_send![animator, setAlphaValue: if shape > 0 { 1.0f64 } else { 0.0f64 }];
+            let _: () = msg_send![ctx_cls, endGrouping];
+        }
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+struct Stats {
+    cpu: f32,
+    mem: f32,
+    disk_free_gb: f64,
+    battery_pct: Option<u8>,
+    /// "charging", "charged", "plugged" or "battery".
+    battery_state: &'static str,
+}
+
+/// Lets the page ask for the current state when it loads, in case it missed the event.
+#[tauri::command]
+fn is_expanded(state: tauri::State<'_, Arc<AtomicBool>>) -> bool {
+    state.load(Ordering::Relaxed)
+}
+
+/// Holds the `caffeinate` child while "keep awake" is on.
+pub struct KeepAwake(pub Mutex<Option<Child>>);
+
+#[tauri::command]
+fn quit(app: tauri::AppHandle, awake: tauri::State<'_, KeepAwake>) {
+    if let Some(mut c) = awake.0.lock().unwrap().take() {
+        let _ = c.kill();
+    }
+    app.exit(0);
+}
+
+/// Battery level and power state from `pmset`. None on a Mac without a battery.
+fn battery() -> (Option<u8>, &'static str) {
+    let Ok(out) = Command::new("/usr/bin/pmset").args(["-g", "batt"]).output() else { return (None, "battery") };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let pct = text.split('%').next().and_then(|before| {
+        let digits: String = before.chars().rev().take_while(|c| c.is_ascii_digit()).collect();
+        digits.chars().rev().collect::<String>().parse::<u8>().ok()
+    });
+    let pct = if text.contains("InternalBattery") { pct } else { None };
+    let state = if text.contains("; charging") {
+        "charging"
+    } else if text.contains("; charged") {
+        "charged"
+    } else if text.contains("AC Power") || text.contains("AC attached") {
+        "plugged"
+    } else {
+        "battery"
+    };
+    (pct, state)
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            quit,
+            is_expanded,
+            layout,
+            set_pinned,
+            tour_demo,
+            dev::ports,
+            dev::stop_port,
+            dev::top_apps,
+            dev::quit_app,
+            dev::set_project,
+            dev::git_state,
+            extras::audio_outputs,
+            extras::set_audio_output,
+            extras::grab_text,
+            extras::quick_note,
+            extras::speed_test,
+            features::clip_text,
+            calendar::next_event,
+            calendar::calendar_ask,
+            calendar::join_event,
+            actions::focus_session,
+            features::shelf_list,
+            features::shelf_add,
+            features::shelf_remove,
+            features::shelf_clear,
+            features::reveal,
+            features::is_dir,
+            features::clip_list,
+            features::clip_copy,
+            features::clip_clear,
+            features::media_state,
+            features::media_cmd,
+            features::timer_start,
+            features::timer_cancel,
+            features::timer_remaining,
+            features::switches,
+            features::set_switch,
+            features::claude_usage,
+            actions::projects,
+            actions::open_terminal,
+            actions::launch_claude,
+            actions::claude_sessions,
+            actions::toggle_dark_mode,
+            actions::screenshot,
+            actions::set_keep_awake,
+            actions::keep_awake_on
+        ])
+        .plugin(tauri_plugin_dragout::init())
+        .manage(KeepAwake(Mutex::new(None)))
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            let win = app.get_webview_window("main").expect("main window");
+            win.set_ignore_cursor_events(true)?;
+            let ns = win.ns_window()? as usize;
+
+            let first = unsafe { screen::geom() }.expect("a screen");
+            let geom = Arc::new(Mutex::new(first));
+            let glass_view = unsafe {
+                let w = ns as *mut objc2::runtime::AnyObject;
+                // Above the menu bar, so the panel can cover the notch strip.
+                let _: () = objc2::msg_send![w, setLevel: 25isize];
+                // Every Space, over full-screen apps, and left out of window cycling:
+                // canJoinAllSpaces | stationary | ignoresCycle | fullScreenAuxiliary.
+                let _: () = objc2::msg_send![w, setCollectionBehavior: (1usize | 1 << 4 | 1 << 6 | 1 << 8)];
+                screen::place(w, &first);
+                glass::install(w, WIN_W, WIN_H) as usize
+            };
+
+            let expanded = Arc::new(AtomicBool::new(false));
+            app.manage(expanded.clone());
+            app.manage(geom.clone());
+            let signals = Arc::new(Signals {
+                peek: Mutex::new(None),
+                attention: AtomicBool::new(false),
+                pinned: AtomicBool::new(false),
+                wings: AtomicBool::new(false),
+                music: AtomicBool::new(false),
+            });
+            app.manage(signals.clone());
+            if std::env::var_os("ISLAND_TOUR").is_some() {
+                signals.set_pinned(true);
+            }
+            app.manage(dev::Procs(Mutex::new((System::new(), Vec::new()))));
+            app.manage(dev::ProjectDir(Mutex::new(None)));
+            app.manage(calendar::JoinLink(Mutex::new(None)));
+
+            // Control-Option-Space opens the panel and keeps it open for the keyboard;
+            // pressing it again (or Escape) lets it close.
+            {
+                use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+                let signals = signals.clone();
+                let plugin = tauri_plugin_global_shortcut::Builder::new()
+                    .with_handler(move |app, _shortcut, event| {
+                        if event.state() != ShortcutState::Pressed {
+                            return;
+                        }
+                        let on = !signals.pinned.load(Ordering::Relaxed);
+                        signals.set_pinned(on);
+                        if on {
+                            let _ = app.run_on_main_thread(move || unsafe { screen::focus(ns as *mut _) });
+                            let _ = app.emit("island-focus", ());
+                        }
+                    })
+                    .build();
+                if app.handle().plugin(plugin).is_ok() {
+                    let _ = app.global_shortcut().register(Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space));
+                }
+            }
+            features::start(app.handle().clone(), signals.clone());
+
+            // Hover. The window stays off screen while closed and comes forward the moment
+            // the pointer reaches the notch, so the page is awake by the time it opens.
+            {
+                let app = app.handle().clone();
+                let win = win.clone();
+                let expanded = expanded.clone();
+                let geom = geom.clone();
+                let signals = signals.clone();
+                thread::spawn(move || {
+                    // Testing aid: ISLAND_FORCE_OPEN=1 holds the panel open without the pointer.
+                    let force = std::env::var_os("ISLAND_FORCE_OPEN").is_some();
+                    let on_main = |f: Box<dyn FnOnce() + Send>| {
+                        let _ = app.run_on_main_thread(f);
+                    };
+                    let mut shown = false;
+                    let mut inside_since: Option<Instant> = None;
+                    let mut outside_since: Option<Instant> = None;
+                    let mut last_needed = Instant::now();
+                    let mut last_geom_check = Instant::now();
+                    let (mut shape, mut peek_text, mut attention, mut wings) = (0u8, None::<(String, Option<f32>)>, false, (false, false));
+                    let mut drag_baseline = 0isize;
+                    loop {
+                        // Follow display changes, sleep and wake, and a lid that opens or closes.
+                        if last_geom_check.elapsed() > Duration::from_secs(2) {
+                            last_geom_check = Instant::now();
+                            let geom = geom.clone();
+                            let app2 = app.clone();
+                            on_main(Box::new(move || unsafe {
+                                if let Some(now) = screen::geom() {
+                                    let mut g = geom.lock().unwrap();
+                                    if *g != now {
+                                        *g = now;
+                                        screen::place(ns as *mut _, &now);
+                                        let _ = app2.emit("island-layout", ());
+                                    }
+                                }
+                            }));
+                        }
+                        let g = *geom.lock().unwrap();
+                        let notch = (g.notch_w, g.notch_h);
+                        let (px, py) = screen::pointer();
+                        let dx = (px - g.cx).abs();
+                        let down = g.top - py;
+                        let near = down < 80.0 && dx < PANEL_W;
+                        let on_notch = force || (dx <= g.notch_w / 2.0 + TRIGGER_PAD && (-1.0..=g.notch_h + 2.0).contains(&down));
+                        let pinned = signals.pinned.load(Ordering::Relaxed);
+                        let on_panel = force || pinned || (dx <= PANEL_W / 2.0 + KEEP_MARGIN && (-1.0..=PANEL_H + KEEP_MARGIN).contains(&down));
+                        // A file dragged up to the notch opens the panel at once, so it can be dropped.
+                        let drag = near && screen::dragging(&mut drag_baseline);
+                        let drag_on_notch = drag && dx <= g.notch_w / 2.0 + 40.0 && down <= g.notch_h + 14.0;
+                        let mut open = expanded.load(Ordering::Relaxed);
+
+                        if !open {
+                            if on_notch || drag_on_notch || pinned {
+                                let since = *inside_since.get_or_insert_with(Instant::now);
+                                // A click on the notch opens at once; resting on it opens after the dwell.
+                                let clicked = on_notch && !drag && screen::pressed();
+                                if force || pinned || clicked || drag_on_notch || since.elapsed() >= OPEN_DWELL {
+                                    open = true;
+                                    expanded.store(true, Ordering::Relaxed);
+                                    outside_since = None;
+                                    let _ = win.set_ignore_cursor_events(false);
+                                    let _ = app.emit("island-expanded", true);
+                                }
+                            } else {
+                                inside_since = None;
+                            }
+                        } else if on_panel {
+                            outside_since = None;
+                        } else if outside_since.get_or_insert_with(Instant::now).elapsed() >= CLOSE_DELAY {
+                            open = false;
+                            expanded.store(false, Ordering::Relaxed);
+                            inside_since = None;
+                            let _ = win.set_ignore_cursor_events(true);
+                            let _ = app.emit("island-expanded", false);
+                        }
+
+                        // One-line messages and the "needs you" mark.
+                        let peek_now = {
+                            let mut p = signals.peek.lock().unwrap();
+                            if p.as_ref().is_some_and(|(_, _, until)| *until <= Instant::now()) {
+                                *p = None;
+                            }
+                            p.as_ref().map(|(t, l, _)| (t.clone(), *l))
+                        };
+                        if peek_now != peek_text {
+                            peek_text = peek_now;
+                            let _ = app.emit("island-peek", peek_text.clone());
+                        }
+                        let attention_now = signals.attention.load(Ordering::Relaxed);
+                        if attention_now != attention {
+                            attention = attention_now;
+                            let _ = app.emit("island-attention", attention);
+                        }
+
+                        // The window is on screen only while there is something to show.
+                        let wings_now = (signals.wings.load(Ordering::Relaxed), signals.music.load(Ordering::Relaxed));
+                        if wings_now != wings {
+                            wings = wings_now;
+                            let _ = app.emit("island-wings", wings);
+                        }
+                        let needed = open || on_notch || peek_text.is_some() || attention || wings.0 || wings.1;
+                        if needed {
+                            last_needed = Instant::now();
+                            if !shown {
+                                shown = true;
+                                on_main(Box::new(move || unsafe {
+                                    let _: () = objc2::msg_send![ns as *mut objc2::runtime::AnyObject, orderFrontRegardless];
+                                }));
+                            }
+                        } else if shown && last_needed.elapsed() >= HIDE_AFTER {
+                            shown = false;
+                            on_main(Box::new(move || unsafe {
+                                let nil: *mut objc2::runtime::AnyObject = std::ptr::null_mut();
+                                let _: () = objc2::msg_send![ns as *mut objc2::runtime::AnyObject, orderOut: nil];
+                            }));
+                        }
+
+                        let want = if open { 2 } else if peek_text.is_some() { 1 } else if wings.0 || wings.1 { 3 } else { 0 };
+                        if want != shape {
+                            let size = |s: u8| match s { 2 => 3, 1 => 2, 3 => 1, _ => 0 };
+                            let growing = size(want) > size(shape);
+                            shape = want;
+                            on_main(Box::new(move || unsafe {
+                                glass::set_shape(glass_view as *mut _, want, growing, WIN_W, WIN_H, notch)
+                            }));
+                        }
+
+                        // Quick while the pointer is near the top of the screen, slow otherwise.
+                        thread::sleep(Duration::from_millis(if open || shown || near { 30 } else { 100 }));
+                    }
+                });
+            }
+
+            // Stats: only measured while the panel is open. Disk and battery change slowly,
+            // so they are read far less often than CPU and memory.
+            {
+                let app = app.handle().clone();
+                let expanded = expanded.clone();
+                thread::spawn(move || {
+                    let mut sys = System::new();
+                    let mut slow_at: Option<Instant> = None;
+                    let (mut free, mut batt) = (0.0f64, (None, "battery"));
+                    loop {
+                        if !expanded.load(Ordering::Relaxed) {
+                            thread::sleep(Duration::from_millis(300));
+                            continue;
+                        }
+                        sys.refresh_cpu_usage();
+                        sys.refresh_memory();
+                        if slow_at.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
+                            slow_at = Some(Instant::now());
+                            free = Disks::new_with_refreshed_list()
+                                .iter()
+                                .find(|d| d.mount_point() == std::path::Path::new("/"))
+                                .map(|d| d.available_space() as f64 / 1e9)
+                                .unwrap_or(0.0);
+                            batt = battery();
+                        }
+                        let _ = app.emit(
+                            "island-stats",
+                            Stats {
+                                cpu: sys.global_cpu_usage(),
+                                mem: sys.used_memory() as f32 / sys.total_memory().max(1) as f32 * 100.0,
+                                disk_free_gb: free,
+                                battery_pct: batt.0,
+                                battery_state: batt.1,
+                            },
+                        );
+                        thread::sleep(Duration::from_millis(1500));
+                    }
+                });
+            }
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running island");
+}

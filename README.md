@@ -1,0 +1,62 @@
+# Island
+
+A macOS app that turns the MacBook notch into a small control panel. Rest the pointer on the notch, click it, or press Control-Option-Space, and a glass panel drops down.
+
+Built with Rust and [Tauri](https://tauri.app), with a React panel drawn over Apple's glass material.
+
+## What it does
+
+- **Info:** clock, battery, CPU, memory and free disk, the next calendar event with a Join button, and a timer. Click the CPU tile to see the busiest apps.
+- **Dev:** pick a project folder, then open Terminal or Claude Code in it. Shows running Claude Code sessions and usage limits, listening ports, git status and the latest CI run.
+- **Clip:** the last 30 things you copied. History stays in memory, and anything a password manager marks as hidden is skipped.
+- **Music:** controls for Spotify or Music, and a picker for which speakers or headphones play.
+- **Shelf:** drag files to the notch to hold them, then drag them out anywhere.
+- **More:** quick note, grab text or a QR code from the screen, speed test, prompter, keep awake, start at login, and a view to hide or reorder tabs.
+
+While the panel is closed, short lines appear under the notch: volume, a finished timer, a command that finished, a Claude Code session that is waiting, an event starting in 5 minutes.
+
+The window is click-through until it opens, so anything under the notch stays usable.
+
+## Requirements
+
+- A Mac with a notch, on macOS 26 or later (it uses the system glass view).
+- [Rust](https://www.rust-lang.org/tools/install) and a recent [Node.js](https://nodejs.org).
+- Xcode Command Line Tools: `xcode-select --install`.
+
+## Build and run
+
+```sh
+npm install
+npm run tauri build
+open src-tauri/target/release/bundle/macos/Island.app
+```
+
+The app is not signed or notarized, so build it yourself rather than downloading a copy. macOS may ask for permissions again after each rebuild.
+
+## Permissions
+
+Island asks only when you use the feature that needs it:
+
+- **Automation:** music controls, and bringing a Terminal tab to the front.
+- **Calendars:** the next event row. Press Allow in the panel to be asked.
+- **Screen Recording:** Grab Text and Screenshot.
+- **Accessibility:** only if you turn on "Hide macOS volume", which lets Island handle the volume keys so only one volume display shows.
+
+Nothing is sent anywhere. The speed test uses the `networkQuality` tool that ships with macOS.
+
+## Optional settings that change files
+
+Three switches under More, Settings edit files outside the app, and each makes a backup first (`<file>.island-backup`):
+
+- **Start at login** adds a LaunchAgent.
+- **Command pings** adds one line to `~/.zshrc` so long shell commands show a line when they finish.
+- **Claude usage** adds a status line to `~/.claude/settings.json`, only if you do not already have one.
+
+## Status
+
+A personal project, shared as is. Tested on one MacBook Pro. Not tested with a second display.
+
+## Credits
+
+- Glass controls adapted from the liquid-glass components by Bilal Abdullah Gürşen (MIT, license in `src/components/liquid-glass`).
+- Drag-out uses [tauri-plugin-dragout](https://crates.io/crates/tauri-plugin-dragout) (MIT).

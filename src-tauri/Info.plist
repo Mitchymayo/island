@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Island uses this to switch between light and dark appearance when you press its button.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>Island shows your next calendar event in its panel. Nothing leaves this Mac.</string>
+  <key>LSUIElement</key>
+  <true/>
+</dict>
+</plist>
