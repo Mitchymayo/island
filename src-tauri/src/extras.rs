@@ -13,17 +13,17 @@ use crate::Signals;
 // Audio output, through Core Audio's C interface.
 
 #[repr(C)]
-struct Address {
-    selector: u32,
-    scope: u32,
-    element: u32,
+pub struct Address {
+    pub selector: u32,
+    pub scope: u32,
+    pub element: u32,
 }
 
 #[link(name = "CoreAudio", kind = "framework")]
 unsafe extern "C" {
     fn AudioObjectGetPropertyDataSize(id: u32, addr: *const Address, q_size: u32, q: *const c_void, size: *mut u32) -> i32;
-    fn AudioObjectGetPropertyData(id: u32, addr: *const Address, q_size: u32, q: *const c_void, size: *mut u32, data: *mut c_void) -> i32;
-    fn AudioObjectSetPropertyData(id: u32, addr: *const Address, q_size: u32, q: *const c_void, size: u32, data: *const c_void) -> i32;
+    pub fn AudioObjectGetPropertyData(id: u32, addr: *const Address, q_size: u32, q: *const c_void, size: *mut u32, data: *mut c_void) -> i32;
+    pub fn AudioObjectSetPropertyData(id: u32, addr: *const Address, q_size: u32, q: *const c_void, size: u32, data: *const c_void) -> i32;
 }
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
@@ -31,11 +31,11 @@ unsafe extern "C" {
     fn CFRelease(obj: *const c_void);
 }
 
-const fn code(s: &[u8; 4]) -> u32 {
+pub const fn code(s: &[u8; 4]) -> u32 {
     u32::from_be_bytes(*s)
 }
-const SYSTEM: u32 = 1;
-const GLOBAL: u32 = code(b"glob");
+pub const SYSTEM: u32 = 1;
+pub const GLOBAL: u32 = code(b"glob");
 const OUTPUT: u32 = code(b"outp");
 const DEVICES: u32 = code(b"dev#");
 const DEFAULT_OUTPUT: u32 = code(b"dOut");
@@ -57,9 +57,7 @@ fn default_output() -> u32 {
     id
 }
 
-/// Every device that can play sound.
-#[tauri::command(async)]
-pub fn audio_outputs() -> Vec<Output> {
+pub fn device_ids() -> Vec<u32> {
     let addr = Address { selector: DEVICES, scope: GLOBAL, element: 0 };
     let mut size = 0u32;
     if unsafe { AudioObjectGetPropertyDataSize(SYSTEM, &addr, 0, std::ptr::null(), &mut size) } != 0 {
@@ -69,27 +67,38 @@ pub fn audio_outputs() -> Vec<Output> {
     if unsafe { AudioObjectGetPropertyData(SYSTEM, &addr, 0, std::ptr::null(), &mut size, ids.as_mut_ptr().cast()) } != 0 {
         return Vec::new();
     }
+    ids
+}
+
+/// Whether a device plays (`outp`) or records (`inpt`).
+pub fn has_streams(id: u32, scope: u32) -> bool {
+    let streams = Address { selector: STREAMS, scope, element: 0 };
+    let mut size = 0u32;
+    unsafe { AudioObjectGetPropertyDataSize(id, &streams, 0, std::ptr::null(), &mut size) == 0 && size > 0 }
+}
+
+pub fn device_name(id: u32) -> Option<String> {
+    let addr = Address { selector: NAME, scope: GLOBAL, element: 0 };
+    let mut cf: *const c_void = std::ptr::null();
+    let mut size = std::mem::size_of::<*const c_void>() as u32;
+    if unsafe { AudioObjectGetPropertyData(id, &addr, 0, std::ptr::null(), &mut size, (&mut cf as *mut *const c_void).cast()) } != 0 || cf.is_null() {
+        return None;
+    }
+    let mut buf = [0u8; 256];
+    let ok = unsafe { CFStringGetCString(cf, buf.as_mut_ptr(), buf.len() as isize, UTF8) } != 0;
+    unsafe { CFRelease(cf) };
+    let len = buf.iter().position(|b| *b == 0).unwrap_or(0);
+    ok.then(|| String::from_utf8_lossy(&buf[..len]).into_owned())
+}
+
+/// Every device that can play sound.
+#[tauri::command(async)]
+pub fn audio_outputs() -> Vec<Output> {
     let current = default_output();
-    ids.into_iter()
-        .filter_map(|id| {
-            // Only devices with at least one output stream.
-            let streams = Address { selector: STREAMS, scope: OUTPUT, element: 0 };
-            let mut size = 0u32;
-            if unsafe { AudioObjectGetPropertyDataSize(id, &streams, 0, std::ptr::null(), &mut size) } != 0 || size == 0 {
-                return None;
-            }
-            let name_addr = Address { selector: NAME, scope: GLOBAL, element: 0 };
-            let mut cf: *const c_void = std::ptr::null();
-            let mut size = std::mem::size_of::<*const c_void>() as u32;
-            if unsafe { AudioObjectGetPropertyData(id, &name_addr, 0, std::ptr::null(), &mut size, (&mut cf as *mut *const c_void).cast()) } != 0 || cf.is_null() {
-                return None;
-            }
-            let mut buf = [0u8; 256];
-            let ok = unsafe { CFStringGetCString(cf, buf.as_mut_ptr(), buf.len() as isize, UTF8) } != 0;
-            unsafe { CFRelease(cf) };
-            let len = buf.iter().position(|b| *b == 0).unwrap_or(0);
-            ok.then(|| Output { id, name: String::from_utf8_lossy(&buf[..len]).into_owned(), current: id == current })
-        })
+    device_ids()
+        .into_iter()
+        .filter(|id| has_streams(*id, OUTPUT))
+        .filter_map(|id| device_name(id).map(|name| Output { id, name, current: id == current }))
         .collect()
 }
 

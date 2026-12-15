@@ -16,7 +16,14 @@ Built with Rust and [Tauri](https://tauri.app), with a React panel drawn over Ap
 
 While the panel is closed, short lines appear under the notch: a finished timer, a command that finished, a Claude Code session that is waiting, an event starting in 5 minutes. While a browser downloads into Downloads, a thin line under the notch fills as the file arrives.
 
-The window is click-through until it opens, so anything under the notch stays usable.
+Two of those lines have a button, and nothing happens unless you click it:
+
+- **Keep the Mac's mic:** when Bluetooth headphones take over the microphone, the line says "Mic switched to AirPods" with **Use Mac mic**. Sound stays in the headphones, which sound better when their own mic is off. Undo puts it back.
+- **File a download:** with [Shipyard](https://github.com/Mitchymayo/shipyard) running, a finished download shows its suggested name and folder with **File it**. An exact copy of a file you already have shows **Trash it**. Shipyard does the move, and Undo puts the file back.
+
+Each has a switch under More, Settings.
+
+The window is click-through until it opens, except on a line with a button while the pointer is on it, so anything under the notch stays usable.
 
 ## Requirements
 

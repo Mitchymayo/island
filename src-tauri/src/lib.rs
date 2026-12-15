@@ -11,11 +11,14 @@ use sysinfo::{Disks, System};
 use tauri::{Emitter, Manager};
 
 mod actions;
+mod ask;
 mod calendar;
 mod dev;
 mod downloads;
 mod extras;
 mod features;
+mod filing;
+mod mic;
 mod storage;
 mod agency;
 
@@ -23,6 +26,8 @@ mod agency;
 pub struct Signals {
     /// Text, an optional 0 to 1 level drawn as a bar, and when it ends.
     peek: Mutex<Option<(String, Option<f32>, Instant)>>,
+    /// Lines with a button, shown one at a time under the closed notch.
+    pub asks: Mutex<ask::Asks>,
     /// The track is playing and "song by the notch" is on.
     music: AtomicBool,
     /// Extra height the open panel asked for, so a long list fits without scrolling.
@@ -56,6 +61,10 @@ impl Signals {
     pub fn peek(&self, text: impl Into<String>) {
         *self.peek.lock().unwrap() = Some((text.into(), None, Instant::now() + Duration::from_millis(4500)));
     }
+    /// Shows one line with a button under the notch.
+    pub fn ask(&self, ask: ask::Ask) {
+        self.asks.lock().unwrap().add(ask, false);
+    }
     pub fn set_music(&self, on: bool) {
         self.music.store(on, Ordering::Relaxed);
     }
@@ -67,6 +76,11 @@ impl Signals {
 /// Size of the one-line strip, notch included.
 fn peek_size(notch: (f64, f64)) -> (f64, f64) {
     ((notch.0 + 110.0).max(300.0), notch.1 + 30.0)
+}
+
+/// Size of the strip with a button, notch included.
+fn ask_size(notch: (f64, f64)) -> (f64, f64) {
+    ((notch.0 + 250.0).clamp(400.0, PANEL_W), notch.1 + 38.0)
 }
 
 /// Room on each side of the closed notch for a short readout.
@@ -101,6 +115,7 @@ struct Layout {
     notch_w: f64,
     notch_h: f64,
     peek_w: f64,
+    ask_w: f64,
     wing: f64,
 }
 
@@ -108,7 +123,7 @@ struct Layout {
 #[tauri::command]
 fn layout(geom: tauri::State<'_, Arc<Mutex<Geom>>>) -> Layout {
     let g = *geom.lock().unwrap();
-    Layout { notch_w: g.notch_w, notch_h: g.notch_h, peek_w: peek_size((g.notch_w, g.notch_h)).0, wing: WING }
+    Layout { notch_w: g.notch_w, notch_h: g.notch_h, peek_w: peek_size((g.notch_w, g.notch_h)).0, ask_w: ask_size((g.notch_w, g.notch_h)).0, wing: WING }
 }
 
 const WIN_W: f64 = 460.0;
@@ -237,6 +252,19 @@ mod screen {
         }
     }
 
+    /// While on, a click on the window does not make Island the active app, so a click on the line
+    /// under the notch leaves the keyboard with whatever the person was typing in. It is off while
+    /// the panel is open, where text fields need the keyboard. AppKit has no public call for this
+    /// on a plain window, so it is skipped if a later macOS drops it.
+    pub unsafe fn keep_focus_away(ns_window: *mut AnyObject, on: bool) {
+        unsafe {
+            let known: bool = msg_send![ns_window, respondsToSelector: objc2::sel!(_setPreventsActivation:)];
+            if known {
+                let _: () = msg_send![ns_window, _setPreventsActivation: on];
+            }
+        }
+    }
+
     /// The pointer, in the same coordinates as `Geom`. Safe from any thread.
     pub fn pointer() -> (f64, f64) {
         let Some(cls) = AnyClass::get(c"NSEvent") else { return (0.0, 0.0) };
@@ -260,11 +288,13 @@ mod glass {
     const RADIUS: f64 = 30.0;
 
     /// 0 = tucked into the notch (invisible), 1 = a one-line strip under the notch,
-    /// 2 = the full panel, 3 = "wings": the notch made a little wider on both sides.
+    /// 2 = the full panel, 3 = "wings": the notch made a little wider on both sides,
+    /// 4 = the strip with a button.
     fn frame(shape: u8, win_w: f64, win_h: f64, notch: (f64, f64), extra: f64) -> NSRect {
         let (w, h) = match shape {
             2 => (PANEL_W, PANEL_H + extra),
             1 => super::peek_size(notch),
+            4 => super::ask_size(notch),
             3 => (notch.0 + 2.0 * super::WING, notch.1),
             _ => notch,
         };
@@ -412,7 +442,7 @@ mod glass {
             return;
         }
         let rect = frame(shape, win_w, win_h, notch, extra);
-        let radius: f64 = match shape { 2 => RADIUS, 1 => 18.0, _ => 12.0 };
+        let radius: f64 = match shape { 2 => RADIUS, 1 | 4 => 18.0, _ => 12.0 };
         let goal = [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height, if shape > 0 { 1.0 } else { 0.0 }, radius];
         let mut s = SPRING.lock().unwrap();
         s.goal = goal;
@@ -542,7 +572,8 @@ pub fn run() {
             actions::toggle_dark_mode,
             actions::screenshot,
             actions::set_keep_awake,
-            actions::keep_awake_on
+            actions::keep_awake_on,
+            ask::answer_ask
         ])
         .plugin(tauri_plugin_dragout::init())
         .manage(KeepAwake(Mutex::new(None)))
@@ -575,6 +606,7 @@ pub fn run() {
             app.manage(geom.clone());
             let signals = Arc::new(Signals {
                 peek: Mutex::new(None),
+                asks: Mutex::new(ask::Asks::default()),
                 attention: AtomicBool::new(false),
                 pinned: AtomicBool::new(false),
                 wings: AtomicBool::new(false),
@@ -659,6 +691,8 @@ pub fn run() {
                     let mut rest_since: Option<Instant> = None;
                     let mut closed_at: Option<Instant> = None;
                     let (mut shape, mut peek_text, mut attention, mut wings) = (0u8, None::<(String, Option<f32>)>, false, (false, false));
+                    // The line with a button, and whether the window takes clicks for it right now.
+                    let (mut asking, mut catching) = (None::<(u64, String, &'static str)>, false);
                     let mut drag_baseline = 0isize;
                     let mut held = false;
                     loop {
@@ -727,6 +761,9 @@ pub fn run() {
                                     open = true;
                                     expanded.store(true, Ordering::Relaxed);
                                     outside_since = None;
+                                    if std::mem::take(&mut catching) {
+                                        on_main(Box::new(move || unsafe { screen::keep_focus_away(ns as *mut _, false) }));
+                                    }
                                     let _ = win.set_ignore_cursor_events(false);
                                     let _ = app.emit("island-expanded", true);
                                 }
@@ -744,9 +781,32 @@ pub fn run() {
                             let _ = app.emit("island-expanded", false);
                         }
 
+                        // The line with a button. Everything under it stays clickable: the window
+                        // takes the mouse only while the pointer is on the line itself.
+                        let (ask_w, ask_h) = ask_size(notch);
+                        let over_ask = asking.is_some() && dx <= ask_w / 2.0 && down > g.notch_h + 2.0 && down <= ask_h;
+                        let (ask_now, ready) = {
+                            let (mut a, now) = (signals.asks.lock().unwrap(), Instant::now());
+                            (a.now(now, open || over_ask), a.ready(now))
+                        };
+                        if ask_now != asking {
+                            asking = ask_now;
+                            let _ = app.emit("island-ask", asking.clone());
+                        }
+                        let catch = !open && asking.is_some() && over_ask && ready;
+                        if catch != catching && !open {
+                            catching = catch;
+                            on_main(Box::new(move || unsafe { screen::keep_focus_away(ns as *mut _, catch) }));
+                            let _ = win.set_ignore_cursor_events(!catch);
+                        }
+
                         // One-line messages and the "needs you" mark.
                         let peek_now = {
                             let mut p = signals.peek.lock().unwrap();
+                            // A message that comes while a line with a button is up waits its turn.
+                            if let Some((_, _, until)) = p.as_mut().filter(|_| asking.is_some() && !open) {
+                                *until = (*until).max(Instant::now() + Duration::from_millis(4500));
+                            }
                             if p.as_ref().is_some_and(|(_, _, until)| *until <= Instant::now()) {
                                 *p = None;
                             }
@@ -768,7 +828,7 @@ pub fn run() {
                             wings = wings_now;
                             let _ = app.emit("island-wings", wings);
                         }
-                        let needed = open || on_notch || peek_text.is_some() || attention || wings.0 || wings.1 || signals.downloading.load(Ordering::Relaxed);
+                        let needed = open || on_notch || asking.is_some() || peek_text.is_some() || attention || wings.0 || wings.1 || signals.downloading.load(Ordering::Relaxed);
                         if needed {
                             last_needed = Instant::now();
                             if !shown {
@@ -785,10 +845,10 @@ pub fn run() {
                             }));
                         }
 
-                        let want = if open { 2 } else if peek_text.is_some() { 1 } else if wings.0 || wings.1 { 3 } else { 0 };
+                        let want = if open { 2 } else if asking.is_some() { 4 } else if peek_text.is_some() { 1 } else if wings.0 || wings.1 { 3 } else { 0 };
                         let extra_now = f64::from(signals.extra.load(Ordering::Relaxed));
                         if want != shape || (want == 2 && extra_now != extra) {
-                            let size = |s: u8| match s { 2 => 3, 1 => 2, 3 => 1, _ => 0 };
+                            let size = |s: u8| match s { 2 => 4, 4 => 3, 1 => 2, 3 => 1, _ => 0 };
                             let growing = size(want) > size(shape) || (want == shape && extra_now > extra);
                             shape = want;
                             extra = extra_now;

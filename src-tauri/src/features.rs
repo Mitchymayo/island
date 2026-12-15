@@ -356,11 +356,20 @@ fn usage_on() -> bool {
 }
 
 /// Choices kept in the app's own folder.
-#[derive(Default, serde::Serialize, serde::Deserialize, Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
 #[serde(default)]
 pub struct PrefsData {
     /// Show a mark beside the closed notch while music plays, and a line when the track changes.
     song: bool,
+    /// Offer the Mac's mic when macOS moves it to Bluetooth headphones.
+    mic: bool,
+    /// Show Shipyard's offer for a new download.
+    shipyard: bool,
+}
+impl Default for PrefsData {
+    fn default() -> Self {
+        PrefsData { song: false, mic: true, shipyard: true }
+    }
 }
 pub struct Prefs(pub Mutex<PrefsData>);
 
@@ -374,11 +383,13 @@ pub struct Switches {
     shell_ping: bool,
     usage: bool,
     song: bool,
+    mic: bool,
+    shipyard: bool,
 }
 
 fn read_switches(prefs: &Prefs) -> Switches {
     let p = *prefs.0.lock().unwrap();
-    Switches { login: login_plist().exists(), shell_ping: shell_ping_on(), usage: usage_on(), song: p.song }
+    Switches { login: login_plist().exists(), shell_ping: shell_ping_on(), usage: usage_on(), song: p.song, mic: p.mic, shipyard: p.shipyard }
 }
 
 #[tauri::command(async)]
@@ -481,10 +492,14 @@ fn set_usage(on: bool) -> Result<(), String> {
 #[tauri::command(async)]
 pub fn set_switch(name: String, on: bool, prefs: tauri::State<'_, Prefs>, signals: tauri::State<'_, Arc<Signals>>) -> Result<Switches, String> {
     match name.as_str() {
-        "song" => {
+        "song" | "mic" | "shipyard" => {
             let mut p = prefs.0.lock().unwrap();
-            p.song = on;
-            if !on {
+            *match name.as_str() {
+                "song" => &mut p.song,
+                "mic" => &mut p.mic,
+                _ => &mut p.shipyard,
+            } = on;
+            if !p.song {
                 signals.set_music(false);
             }
             std::fs::write(prefs_file(), serde_json::to_vec(&*p).unwrap_or_default()).map_err(|e| e.to_string())?;
@@ -542,6 +557,14 @@ pub fn start(app: tauri::AppHandle, signals: Arc<Signals>) {
     app.manage(Timer(Mutex::new(None)));
     let saved: PrefsData = std::fs::read(prefs_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     app.manage(Prefs(Mutex::new(saved)));
+    {
+        let on = |app: &tauri::AppHandle, read: fn(&PrefsData) -> bool| {
+            let app = app.clone();
+            move || read(&app.state::<Prefs>().0.lock().unwrap())
+        };
+        crate::mic::start(signals.clone(), on(&app, |p| p.mic));
+        crate::filing::start(signals.clone(), on(&app, |p| p.shipyard));
+    }
 
     // Clipboard: macOS has no "clipboard changed" event, so the change counter is read
     // twice a second, which costs next to nothing.
