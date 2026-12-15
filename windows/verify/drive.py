@@ -440,8 +440,11 @@ try:
         time.sleep(1)
 
     # A film or a game has the screen to itself.
-    show = subprocess.Popen([sys.executable, "-c", "import tkinter as t; r=t.Tk(); r.attributes('-fullscreen', 1); r.configure(bg='#2f7'); r.mainloop()"])
-    time.sleep(4)
+    show = subprocess.Popen([sys.executable, "-c", "import tkinter as t; r=t.Tk(); r.title('Full'); r.attributes('-fullscreen', 1); r.configure(bg='#2f7'); r.mainloop()"])
+    until(lambda: user.FindWindowW(None, "Full"))
+    time.sleep(1)
+    click(MID, 500)
+    time.sleep(2)
     move(MID, 2)
     time.sleep(1.5)
     picture("15-full-screen-app")
@@ -472,6 +475,8 @@ finally:
     check(still, "it did not crash")
     if still:
         app.kill()
+    subprocess.run(["taskkill", "/F", "/IM", "claude.exe"], capture_output=True)
+    time.sleep(1)
     claude.unlink(missing_ok=True)
 
 print(f"\n{len(failed)} failed" if failed else "\nall passed")
