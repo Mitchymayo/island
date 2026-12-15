@@ -170,6 +170,7 @@ take = home / "island-take"
 for p in (drop, take):
     p.mkdir(exist_ok=True)
 (drop / "report.txt").write_text("hello")
+(drop / "control.txt").write_text("hello")
 
 # Lets this script read the page. The setting belongs to WebView2, not to Island, and stands in
 # for what Island itself passes, so it is only made here.
@@ -346,11 +347,40 @@ try:
     check(a and b, "File Explorer windows opened")
     if a and b:
         import uiautomation as ui
+
+        def about(x, y):
+            h, names = user.WindowFromPoint(w.POINT(x, y)), []
+            while h:
+                name = c.create_unicode_buffer(64)
+                user.GetClassNameW(w.HWND(h), name, 64)
+                user.GetPropW.restype = user.GetParent.restype = w.HWND
+                names.append((name.value, bool(user.GetPropW(w.HWND(h), "OleDropTargetInterface"))))
+                h = user.GetParent(w.HWND(h))
+            return names
+
+        # First a drag that has nothing to do with Island, to know that dragging works here.
+        r = ui.ControlFromHandle(a).ListItemControl(searchDepth=20, RegexName="control.*").BoundingRectangle
+        user.SetForegroundWindow(a)
+        time.sleep(0.5)
+        move(r.left + 30, (r.top + r.bottom) // 2)
+        time.sleep(0.3)
+        button(True)
+        time.sleep(0.3)
+        move(r.left + 60, (r.top + r.bottom) // 2 + 10)
+        move(WIDE - 250, 620, 40)
+        time.sleep(0.6)
+        picture("12-control-drag")
+        button(False)
+        check(until(lambda: (take / "control.txt").exists(), 6), "dragging between two folders works here")
+        time.sleep(1)
+        page("window.seen = []; for (const t of ['dragenter', 'drop']) addEventListener(t, e => seen.push(t), true)")
         item = ui.ControlFromHandle(a).ListItemControl(searchDepth=20, RegexName="report.*")
         r = item.BoundingRectangle
         user.SetForegroundWindow(a)
         move(r.left + 30, (r.top + r.bottom) // 2)
+        time.sleep(0.3)
         button(True)
+        time.sleep(0.3)
         move(r.left + 60, (r.top + r.bottom) // 2 + 10)
         move(MID, 3, 30)
         for _ in range(12):  # A drag only counts as alive while the pointer moves.
@@ -359,6 +389,7 @@ try:
         check(until(page.open, 3), "a file dragged to the bar opens the panel")
         move(MID - 110, 150, 20)
         time.sleep(0.5)
+        print("running: under the pointer:", about(MID - 110, 150), "page saw:", page("seen.join()"))
         picture("12-drop-zones")
         button(False)
         check(until(lambda: "report.txt" in page.text(), 4), "the file is on the shelf")
