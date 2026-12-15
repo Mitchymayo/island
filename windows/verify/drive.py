@@ -171,9 +171,17 @@ for p in (drop, take):
     p.mkdir(exist_ok=True)
 (drop / "report.txt").write_text("hello")
 
-env = dict(os.environ, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9222 --remote-allow-origins=*")
+# Lets this script read the page. The setting belongs to WebView2, not to Island, and stands in
+# for what Island itself passes, so it is only made here.
+import winreg
+with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments") as k:
+    winreg.SetValueEx(k, exe.name, 0, winreg.REG_SZ, "--remote-debugging-port=9222 --remote-allow-origins=*")
 leave()
-app = subprocess.Popen([str(exe)], env=env)
+app = subprocess.Popen([str(exe)], env=dict(os.environ, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9222 --remote-allow-origins=*"))
+time.sleep(6)
+picture("0-started")
+print("running:", app.poll() is None, "window:", window(), "shown:", user.IsWindowVisible(window()))
+print(subprocess.run(["powershell", "-NoProfile", "Get-CimInstance Win32_Process -Filter \"name='msedgewebview2.exe'\" | Select-Object -First 1 -Expand CommandLine"], capture_output=True, text=True).stdout[:1500])
 page = Page()
 try:
     check(until(lambda: user.IsWindowVisible(window())), "the window is there")
