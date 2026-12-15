@@ -15,6 +15,7 @@ mod actions;
 #[path = "../../src-tauri/src/agency.rs"]
 mod agency;
 mod clips;
+mod drops;
 mod info;
 mod shelf;
 mod win;
@@ -140,6 +141,7 @@ fn main() {
             app.manage(info::Procs(Mutex::new((System::new(), Vec::new()))));
             shelf::start(app);
             clips::start(app);
+            drops::start(app.handle().clone());
             tray(app, signals.clone())?;
             shortcut(app, signals.clone());
             background(app.handle().clone(), signals.clone());
@@ -173,6 +175,10 @@ fn hover(app: tauri::AppHandle, window: tauri::WebviewWindow, signals: Arc<Signa
     let (mut peek, mut attention, mut timer) = (None::<String>, false, false);
     let mut was_down = false;
     let mut declined = false;
+    // Something is dragged in from outside: the button went down away from the open panel.
+    let mut from_outside = false;
+    let mut dragging: Option<&str> = None;
+    let mut uncover_at: Option<Instant> = None;
     win::click_through(hwnd, true);
 
     loop {
@@ -251,6 +257,26 @@ fn hover(app: tauri::AppHandle, window: tauri::WebviewWindow, signals: Arc<Signa
                 win::focus(signals.before.load(Ordering::Relaxed));
             }
             let _ = app.emit("island-expanded", false);
+        }
+
+        if clicked {
+            from_outside = !(open && on_panel);
+        }
+        let over = (open && on_panel && pressed && from_outside && !win::dragging_window()).then(|| drops::side(screen.center));
+        if over != dragging {
+            if over.is_some() && dragging.is_none() {
+                drops::cover(screen, PANEL_W, PANEL_H + extra);
+                uncover_at = None;
+            } else if over.is_none() {
+                // Windows hands the files over just after the button is let go.
+                uncover_at = Some(Instant::now() + Duration::from_millis(400));
+            }
+            dragging = over;
+            let _ = app.emit("island-drag", dragging);
+        }
+        if uncover_at.is_some_and(|t| t <= Instant::now()) {
+            uncover_at = None;
+            drops::uncover();
         }
 
         // The window is only as tall as it needs to be, so it covers as little as possible.

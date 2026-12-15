@@ -8,6 +8,7 @@ import { AgencyTab } from "./agency/Agency";
 import { draggable } from "./vendor/dragout.js";
 
 type Tab = "info" | "dev" | "agency" | "clip" | "music" | "shelf" | "more";
+type Side = "shelf" | "claude";
 type Stats = { cpu: number; mem: number; disk_free_gb: number; battery_pct: number | null; battery_state: string };
 type Layout = { notch_w: number; notch_h: number; peek_w: number; ask_w: number };
 type Project = { name: string; path: string };
@@ -195,12 +196,24 @@ export default function App() {
   const heldRef = useRef(held);
   heldRef.current = held;
   // While files are dragged over the panel: which half the pointer is on.
-  const [dropSide, setDropSide] = useState<"shelf" | "claude" | null>(null);
+  const [dropSide, setDropSide] = useState<Side | null>(null);
   const [shelfVersion, setShelfVersion] = useState(0);
   const [notice, setNotice] = useState("");
 
   useEffect(() => {
     if (!inTauri) return;
+    const dropped = async (side: Side, paths: string[]) => {
+      setDropSide(null);
+      if (side === "claude" && paths.length === 1 && (await invoke<boolean>("is_dir", { path: paths[0] }))) {
+        if (!onWindows) setTab("dev");
+        invoke("launch_claude", { dir: paths[0] }).catch((err) => setNotice(String(err)));
+      } else {
+        await invoke("shelf_add", { paths });
+        setShelfVersion((v) => v + 1);
+        setTab("shelf");
+        if (side === "claude") setNotice("Claude opens in one folder at a time, so these went to the shelf.");
+      }
+    };
     const readLayout = () => invoke<Layout2>("layout").then(setLayout);
     readLayout();
     invoke<boolean>("is_expanded").then(setOpen);
@@ -217,21 +230,15 @@ export default function App() {
       listen("island-layout", readLayout),
       listen<[boolean, boolean]>("island-wings", (e) => setWings(e.payload)),
       listen("island-focus", () => setTimeout(() => islandRef.current?.querySelector<HTMLElement>("button, [tabindex]")?.focus(), 80)),
-      getCurrentWebview().onDragDropEvent(async (e) => {
+      // On Windows the app catches the files itself and says where they are.
+      listen<Side | null>("island-drag", (e) => setDropSide(e.payload)),
+      listen<[Side, string[]]>("island-drop", (e) => void dropped(...e.payload)),
+      getCurrentWebview().onDragDropEvent((e) => {
         const p = e.payload;
         if (p.type === "leave") return setDropSide(null);
         const side = p.position.x / window.devicePixelRatio > window.innerWidth / 2 ? "claude" : "shelf";
         if (p.type !== "drop") return setDropSide(side);
-        setDropSide(null);
-        if (side === "claude" && p.paths.length === 1 && (await invoke<boolean>("is_dir", { path: p.paths[0] }))) {
-          if (!onWindows) setTab("dev");
-          invoke("launch_claude", { dir: p.paths[0] }).catch((err) => setNotice(String(err)));
-        } else {
-          await invoke("shelf_add", { paths: p.paths });
-          setShelfVersion((v) => v + 1);
-          setTab("shelf");
-          if (side === "claude") setNotice("Claude opens in one folder at a time, so these went to the shelf.");
-        }
+        void dropped(side, p.paths);
       }),
     ];
     return () => off.forEach((p) => p.then((f) => f()));

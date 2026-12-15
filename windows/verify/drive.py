@@ -366,17 +366,6 @@ try:
     check(a and b, "File Explorer windows opened")
     if a and b:
         import uiautomation as ui
-
-        def about(x, y):
-            h, names = user.WindowFromPoint(w.POINT(x, y)), []
-            while h:
-                name = c.create_unicode_buffer(64)
-                user.GetClassNameW(w.HWND(h), name, 64)
-                user.GetPropW.restype = user.GetParent.restype = w.HWND
-                names.append((name.value, bool(user.GetPropW(w.HWND(h), "OleDropTargetInterface"))))
-                h = user.GetParent(w.HWND(h))
-            return names
-
         # First a drag that has nothing to do with Island, to know that dragging works here.
         r = ui.ControlFromHandle(a).ListItemControl(searchDepth=20, RegexName="control.*").BoundingRectangle
         user.SetForegroundWindow(a)
@@ -392,7 +381,6 @@ try:
         button(False)
         check(until(lambda: (take / "control.txt").exists(), 6), "dragging between two folders works here")
         time.sleep(1)
-        page("window.seen = []; for (const t of ['dragenter', 'drop']) addEventListener(t, e => seen.push(t), true)")
         item = ui.ControlFromHandle(a).ListItemControl(searchDepth=20, RegexName="report.*")
         r = item.BoundingRectangle
         user.SetForegroundWindow(a)
@@ -408,7 +396,7 @@ try:
         check(until(page.open, 3), "a file dragged to the bar opens the panel")
         move(MID - 110, 150, 20)
         time.sleep(0.5)
-        print("running: under the pointer:", about(MID - 110, 150), "page saw:", page("seen.join()"))
+        check(page("document.querySelector('[data-on=true]')?.textContent") == "Hold on the shelf", "the half under the pointer lights up")
         picture("12-drop-zones")
         button(False)
         check(until(lambda: "report.txt" in page.text(), 4), "the file is on the shelf")
@@ -428,6 +416,28 @@ try:
             button(False)
             check(until(lambda: (take / "report.txt").exists(), 6), "dragged out, it lands in the other folder")
         picture("15-end")
+
+        # A folder dropped on the right half opens Claude in it.
+        leave()
+        until(lambda: not page.open(), 4)
+        up = explorer(project.parent, 10)
+        r = ui.ControlFromHandle(up).ListItemControl(searchDepth=20, RegexName="^sample.*").BoundingRectangle
+        move(r.left + 30, (r.top + r.bottom) // 2)
+        time.sleep(0.3)
+        button(True)
+        time.sleep(0.3)
+        move(r.left + 60, (r.top + r.bottom) // 2 + 10)
+        move(MID, 3, 30)
+        until(page.open, 3)
+        move(MID + 110, 150, 20)
+        time.sleep(0.5)
+        button(False)
+
+        def opened():
+            last = json.loads((home / "stand-in-claude.log").read_text(encoding="utf-8").splitlines()[-1])
+            return last["args"] == [] and last["cwd"].lower() == str(project).lower()
+        check(until(opened, 8), "a folder dropped on the right half opens Claude in it")
+        time.sleep(1)
 
     # A film or a game has the screen to itself.
     show = subprocess.Popen([sys.executable, "-c", "import tkinter as t; r=t.Tk(); r.attributes('-fullscreen', 1); r.configure(bg='#2f7'); r.mainloop()"])
