@@ -4,9 +4,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { GlassButton, GlassTabs } from "@/components/liquid-glass";
 import { Switch } from "@/components/liquid-glass/controls/Switch";
+import { AgencyTab } from "./agency/Agency";
 import { draggable } from "./vendor/dragout.js";
 
-type Tab = "info" | "dev" | "clip" | "music" | "shelf" | "more";
+type Tab = "info" | "dev" | "agency" | "clip" | "music" | "shelf" | "more";
 type Stats = { cpu: number; mem: number; disk_free_gb: number; battery_pct: number | null; battery_state: string };
 type Layout = { notch_w: number; notch_h: number; peek_w: number };
 type Project = { name: string; path: string };
@@ -15,7 +16,7 @@ type Usage = { five_hour: number | null; seven_day: number | null; five_hour_res
 type Clip = { id: number; preview: string; chars: number };
 type NowPlaying = { app: string; playing: boolean; title: string; artist: string; art_url: string; position: number; duration: number };
 type ShelfItem = { name: string; path: string; is_dir: boolean };
-type Switches = { login: boolean; shell_ping: boolean; usage: boolean; song: boolean; volume: boolean; takeover: boolean; takeover_waiting: boolean };
+type Switches = { login: boolean; shell_ping: boolean; usage: boolean; song: boolean };
 type NextEvent = { access: "ok" | "ask" | "denied"; title: string | null; start: number | null; has_link: boolean };
 type TabPrefs = { order: Tab[]; hidden: Tab[] };
 type Layout2 = Layout & { wing: number };
@@ -30,6 +31,7 @@ type Output = { id: number; name: string; current: boolean };
 const tabs: { value: Tab; label: string }[] = [
   { value: "info", label: "Info" },
   { value: "dev", label: "Dev" },
+  { value: "agency", label: "Agency" },
   { value: "clip", label: "Clip" },
   { value: "music", label: "Music" },
   { value: "shelf", label: "Shelf" },
@@ -43,11 +45,12 @@ const tour: { tab: Tab; title: string; text: string }[] = [
   { tab: "info", title: "Welcome to Island", text: "Rest the pointer on the notch, or click it, to open this panel. Control-Option-Space opens it from the keyboard." },
   { tab: "info", title: "Info", text: "Your Mac at a glance, the next calendar event and a timer. Click the CPU tile to see the busiest apps and quit one." },
   { tab: "dev", title: "Dev", text: "Pick a project, then open Terminal or Claude in it. See Claude sessions, listening ports and git status below." },
+  { tab: "agency", title: "Agency", text: "Hand one prompt to up to 8 Claude sessions at once and watch each one work. The one waving needs you. Click it to open it." },
   { tab: "clip", title: "Clip", text: "The last 30 things you copied. Click one to copy it again. Passwords from password managers are skipped." },
   { tab: "music", title: "Music", text: "Control Spotify or Music, and choose which speakers or headphones the sound plays on." },
   { tab: "shelf", title: "Shelf", text: "Drag files up to the notch to hold them here, then drag them out anywhere. Drop a folder on the right half to open Claude in it." },
   { tab: "more", title: "More", text: "Tools: quick note, grab text from the screen, speed test, prompter. Settings holds the switches. Tabs hides or reorders tabs." },
-  { tab: "info", title: "Under the notch", text: "While closed, short lines appear under the notch: volume, a finished timer, a waiting Claude session, an upcoming event." },
+  { tab: "info", title: "Under the notch", text: "While closed, short lines appear under the notch: a finished timer, a waiting Claude session, an upcoming event." },
 ];
 
 function loadTabPrefs(): TabPrefs {
@@ -55,7 +58,9 @@ function loadTabPrefs(): TabPrefs {
   try {
     const saved = JSON.parse(localStorage.getItem("island.tabs") ?? "{}") as Partial<TabPrefs>;
     const order = (saved.order ?? []).filter((t) => all.includes(t));
-    return { order: [...order, ...all.filter((t) => !order.includes(t))], hidden: (saved.hidden ?? []).filter((t) => all.includes(t) && t !== "more") };
+    // A tab added by an update goes to its usual place, not to the end.
+    all.forEach((t, i) => { if (!order.includes(t)) order.splice(Math.min(i, order.length), 0, t); });
+    return { order, hidden: (saved.hidden ?? []).filter((t) => all.includes(t) && t !== "more") };
   } catch {
     return { order: all, hidden: [] };
   }
@@ -64,7 +69,7 @@ function loadTabPrefs(): TabPrefs {
 /** The web demo: the same panel in a browser, on sample data, with a drawn notch to hover. */
 const demo = !inTauri && new URLSearchParams(location.search).has("demo");
 
-function call<T>(cmd: string, args?: Record<string, unknown>, sample?: T): Promise<T> {
+export function call<T>(cmd: string, args?: Record<string, unknown>, sample?: T): Promise<T> {
   return inTauri ? invoke<T>(cmd, args) : Promise.resolve(sample as T);
 }
 
@@ -87,7 +92,7 @@ const sample = {
     { name: "island-rs", path: "/sample/island-rs", is_dir: true },
     { name: "a-very-long-file-name-that-needs-cutting.png", path: "/sample/long.png", is_dir: false },
   ] as ShelfItem[],
-  switches: { login: false, shell_ping: true, usage: true, song: false, volume: true, takeover: false, takeover_waiting: false } as Switches,
+  switches: { login: false, shell_ping: true, usage: true, song: false } as Switches,
   event: { access: "ok", title: "Sample planning call", start: Date.now() / 1000 + 2400, has_link: true } as NextEvent,
   ports: {
     lights: [{ name: "Local model", port: 8080, up: true }, { name: "Search", port: 8888, up: false }],
@@ -232,7 +237,7 @@ export default function App() {
     if (!shownTabs.some((t) => t.value === tab)) setTab(shownTabs[0].value);
   }, [shownTabs, tab, setTab]);
 
-  // Keyboard: Escape lets the panel close, Command-1 to 6 pick a tab.
+  // Keyboard: Escape lets the panel close, Command-1 to 7 pick a tab.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -349,6 +354,8 @@ export default function App() {
 
           {tab === "info" && <Info open={open} stats={stats} grow={grow} />}
           {tab === "dev" && <Dev open={open} grow={grow} />}
+          {/* Kept while other tabs show, so a rewrite or launch under way is not lost. */}
+          <AgencyTab open={open && tab === "agency"} grow={grow} />
           {tab === "clip" && <ClipTab open={open} />}
           {tab === "music" && <Music open={open} />}
           {tab === "shelf" && <Shelf version={shelfVersion} onNotice={setNotice} />}
@@ -384,7 +391,7 @@ export default function App() {
 }
 
 /** Runs `fn` now and then on a timer, only while `on` is true. */
-function useWhile(on: boolean, ms: number, fn: () => void) {
+export function useWhile(on: boolean, ms: number, fn: () => void) {
   const ref = useRef(fn);
   ref.current = fn;
   useEffect(() => {
@@ -395,7 +402,7 @@ function useWhile(on: boolean, ms: number, fn: () => void) {
   }, [on, ms]);
 }
 
-function Pill({ children, onClick, label, wide }: { children: ReactNode; onClick: () => void; label?: string; wide?: boolean }) {
+export function Pill({ children, onClick, label, wide }: { children: ReactNode; onClick: () => void; label?: string; wide?: boolean }) {
   return (
     <button
       type="button"
@@ -408,7 +415,7 @@ function Pill({ children, onClick, label, wide }: { children: ReactNode; onClick
   );
 }
 
-function Seg<T extends string>({ value, onChange, options, label }: { value: T; onChange: (v: T) => void; options: { value: T; label: string }[]; label: string }) {
+export function Seg<T extends string>({ value, onChange, options, label }: { value: T; onChange: (v: T) => void; options: { value: T; label: string }[]; label: string }) {
   return (
     <div role="tablist" aria-label={label} className="flex gap-1">
       {options.map((o) => (
@@ -434,7 +441,7 @@ const MAX_EXTRA = 400;
  * Grows the panel so a scrolling box fits its content without scrolling, up to MAX_EXTRA,
  * and gives the room back on leaving. `ref` is the scrolling box; its children are the content.
  */
-function useGrow(ref: React.RefObject<HTMLElement | null>, active: boolean, dep: unknown, grow: (px: number) => void) {
+export function useGrow(ref: React.RefObject<HTMLElement | null>, active: boolean, dep: unknown, grow: (px: number) => void) {
   const asked = useRef(0);
   useLayoutEffect(() => {
     const el = ref.current;
@@ -977,7 +984,7 @@ function More({ onPrompt, onTour, tabPrefs, setTabPrefs }: { onPrompt: (text: st
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [awake, setAwake] = useState(false);
-  const [sw, setSw] = useState<Switches>({ login: false, shell_ping: false, usage: false, song: false, volume: true, takeover: false, takeover_waiting: false });
+  const [sw, setSw] = useState<Switches>({ login: false, shell_ping: false, usage: false, song: false });
   const [note, setNote] = useState("");
 
   useEffect(() => {
@@ -985,7 +992,7 @@ function More({ onPrompt, onTour, tabPrefs, setTabPrefs }: { onPrompt: (text: st
     call<Switches>("switches", undefined, sample.switches).then(setSw);
   }, []);
 
-  const flip = (name: Exclude<keyof Switches, "takeover_waiting">, on: boolean, done: string) => {
+  const flip = (name: keyof Switches, on: boolean, done: string) => {
     setNote("");
     setSw((s) => ({ ...s, [name]: on }));
     call<Switches>("set_switch", { name, on }, { ...sw, [name]: on }).then(
@@ -1097,8 +1104,6 @@ function More({ onPrompt, onTour, tabPrefs, setTabPrefs }: { onPrompt: (text: st
         <Switch {...row} checked={sw.login} label="Start at login" onChange={(on) => flip("login", on, "Island will start the next time you log in.")} />
         <Switch {...row} checked={sw.shell_ping} label="Command pings" onChange={(on) => flip("shell_ping", on, "Added one line to your .zshrc. Open a new terminal window to start.")} />
         <Switch {...row} checked={sw.usage} label="Claude usage" onChange={(on) => flip("usage", on, "Added a status line to Claude Code. Limits appear after its next reply.")} />
-        <Switch {...row} checked={sw.volume || sw.takeover} disabled={sw.takeover} label="Volume line" onChange={(on) => flip("volume", on, "")} />
-        <Switch {...row} checked={sw.takeover} label="Hide macOS volume" onChange={(on) => flip("takeover", on, "Island now handles the volume keys. If nothing changes, allow Island under Accessibility in System Settings.")} />
         <Switch {...row} checked={sw.song} label="Song by the notch" onChange={(on) => flip("song", on, "macOS may ask to let Island control your music app.")} />
       </div>
       <p className="min-h-4 truncate text-[11px] text-neutral-200" aria-live="polite" title={note}>{note}</p>

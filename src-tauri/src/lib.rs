@@ -17,6 +17,7 @@ mod downloads;
 mod extras;
 mod features;
 mod storage;
+mod agency;
 
 /// Short messages and the "needs you" mark that other threads ask the notch to show.
 pub struct Signals {
@@ -54,10 +55,6 @@ impl Signals {
     /// Shows one line under the notch for a few seconds.
     pub fn peek(&self, text: impl Into<String>) {
         *self.peek.lock().unwrap() = Some((text.into(), None, Instant::now() + Duration::from_millis(4500)));
-    }
-    /// Shows a short line with a level bar, such as the volume.
-    pub fn level(&self, text: impl Into<String>, level: f32) {
-        *self.peek.lock().unwrap() = Some((text.into(), Some(level), Instant::now() + Duration::from_millis(1600)));
     }
     pub fn set_music(&self, on: bool) {
         self.music.store(on, Ordering::Relaxed);
@@ -532,6 +529,13 @@ pub fn run() {
             features::set_switch,
             features::claude_usage,
             actions::projects,
+            agency::agency_workers,
+            agency::agency_check,
+            agency::agency_launch,
+            agency::agency_rewrite,
+            agency::agency_open,
+            agency::agency_stop,
+            agency::agency_clear,
             actions::open_terminal,
             actions::launch_claude,
             actions::claude_sessions,

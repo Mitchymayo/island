@@ -24,7 +24,7 @@ pub fn checked_dir(dir: Option<String>) -> Result<PathBuf, String> {
 
 /// Where the `claude` command lives. An app started from Finder has a bare PATH, so the
 /// usual install places are checked directly.
-fn claude_bin() -> Option<PathBuf> {
+pub fn claude_bin() -> Option<PathBuf> {
     [home().join(".local/bin/claude"), "/opt/homebrew/bin/claude".into(), "/usr/local/bin/claude".into(), home().join(".claude/local/claude")]
         .into_iter()
         .find(|p| p.is_file())

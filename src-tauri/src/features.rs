@@ -356,20 +356,11 @@ fn usage_on() -> bool {
 }
 
 /// Choices kept in the app's own folder.
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
+#[derive(Default, serde::Serialize, serde::Deserialize, Clone, Copy)]
 #[serde(default)]
 pub struct PrefsData {
     /// Show a mark beside the closed notch while music plays, and a line when the track changes.
     song: bool,
-    /// Show a line under the notch when the volume changes.
-    volume: bool,
-    /// Catch the volume keys so only Island's line shows (needs Accessibility).
-    takeover: bool,
-}
-impl Default for PrefsData {
-    fn default() -> Self {
-        Self { song: false, volume: true, takeover: false }
-    }
 }
 pub struct Prefs(pub Mutex<PrefsData>);
 
@@ -383,15 +374,11 @@ pub struct Switches {
     shell_ping: bool,
     usage: bool,
     song: bool,
-    volume: bool,
-    takeover: bool,
-    /// The takeover switch is on but macOS has not allowed it yet.
-    takeover_waiting: bool,
 }
 
 fn read_switches(prefs: &Prefs) -> Switches {
     let p = *prefs.0.lock().unwrap();
-    Switches { login: login_plist().exists(), shell_ping: shell_ping_on(), usage: usage_on(), song: p.song, volume: p.volume, takeover: p.takeover, takeover_waiting: p.takeover && !crate::extras::keys::allowed() }
+    Switches { login: login_plist().exists(), shell_ping: shell_ping_on(), usage: usage_on(), song: p.song }
 }
 
 #[tauri::command(async)]
@@ -494,23 +481,11 @@ fn set_usage(on: bool) -> Result<(), String> {
 #[tauri::command(async)]
 pub fn set_switch(name: String, on: bool, prefs: tauri::State<'_, Prefs>, signals: tauri::State<'_, Arc<Signals>>) -> Result<Switches, String> {
     match name.as_str() {
-        "song" | "volume" | "takeover" => {
+        "song" => {
             let mut p = prefs.0.lock().unwrap();
-            if name == "takeover" {
-                p.takeover = on;
-                crate::extras::keys::ON.store(on, std::sync::atomic::Ordering::Relaxed);
-                if on && !crate::extras::keys::allowed() {
-                    // Open the right page of System Settings so it can be allowed.
-                    let _ = Command::new("/usr/bin/open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility").status();
-                }
-            } else
- if name == "song" {
-                p.song = on;
-                if !on {
-                    signals.set_music(false);
-                }
-            } else {
-                p.volume = on;
+            p.song = on;
+            if !on {
+                signals.set_music(false);
             }
             std::fs::write(prefs_file(), serde_json::to_vec(&*p).unwrap_or_default()).map_err(|e| e.to_string())?;
         }
@@ -567,11 +542,6 @@ pub fn start(app: tauri::AppHandle, signals: Arc<Signals>) {
     app.manage(Timer(Mutex::new(None)));
     let saved: PrefsData = std::fs::read(prefs_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     app.manage(Prefs(Mutex::new(saved)));
-    {
-        let app = app.clone();
-        crate::extras::watch_volume(signals.clone(), move || app.state::<Prefs>().0.lock().unwrap().volume);
-    }
-    crate::extras::keys::start(signals.clone(), saved.takeover);
 
     // Clipboard: macOS has no "clipboard changed" event, so the change counter is read
     // twice a second, which costs next to nothing.

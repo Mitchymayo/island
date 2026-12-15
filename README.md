@@ -8,12 +8,13 @@ Built with Rust and [Tauri](https://tauri.app), with a React panel drawn over Ap
 
 - **Info:** clock, battery, CPU, memory and free disk, the next calendar event with a Join button, and a timer. Click the CPU tile to see the busiest apps, the memory tile to see what is using memory, and the disk tile to see which folders take up the most space.
 - **Dev:** pick a project folder, then open Terminal or Claude Code in it. Control-Option-L starts Claude Code in that folder from anywhere, without opening the panel. Shows running Claude Code sessions and usage limits, listening ports, git status and the latest CI run.
+- **Agency:** write one prompt, have it rewritten for research or work if you like, and hand it to 1 to 8 Claude Code sessions at once. Each session shows as a small worker, and the one that needs you waves. Work sessions each get their own copy of the project.
 - **Clip:** the last 30 things you copied. History stays in memory, and anything a password manager marks as hidden is skipped.
 - **Music:** controls for Spotify or Music, and a picker for which speakers or headphones play.
 - **Shelf:** drag files to the notch to hold them, then drag them out anywhere.
 - **More:** quick note, grab text or a QR code from the screen, speed test, prompter, keep awake, start at login, and a view to hide or reorder tabs.
 
-While the panel is closed, short lines appear under the notch: volume, a finished timer, a command that finished, a Claude Code session that is waiting, an event starting in 5 minutes. While a browser downloads into Downloads, a thin line under the notch fills as the file arrives.
+While the panel is closed, short lines appear under the notch: a finished timer, a command that finished, a Claude Code session that is waiting, an event starting in 5 minutes. While a browser downloads into Downloads, a thin line under the notch fills as the file arrives.
 
 The window is click-through until it opens, so anything under the notch stays usable.
 
@@ -40,7 +41,6 @@ Island asks only when you use the feature that needs it:
 - **Automation:** music controls, and bringing a Terminal tab to the front.
 - **Calendars:** the next event row. Press Allow in the panel to be asked.
 - **Screen Recording:** Grab Text and Screenshot.
-- **Accessibility:** only if you turn on "Hide macOS volume", which lets Island handle the volume keys so only one volume display shows.
 
 Nothing is sent anywhere. The speed test uses the `networkQuality` tool that ships with macOS.
 
