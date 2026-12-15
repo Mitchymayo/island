@@ -35,7 +35,7 @@ jobs:
       - name: Use it with a real mouse
         shell: pwsh
         run: |
-          pip install --quiet pillow websocket-client comtypes uiautomation
+          pip install --quiet pillow websocket-client uiautomation
           python windows/verify/drive.py windows/target/release/island.exe windows/target/release/examples/claude.exe shots
       - uses: actions/upload-artifact@v4
         if: always()

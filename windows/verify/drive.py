@@ -179,7 +179,8 @@ for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
     winreg.SetValueEx(k, exe.name, 0, winreg.REG_SZ, "--remote-debugging-port=9222 --remote-allow-origins=*")
 leave()
 app = subprocess.Popen([str(exe)], env=dict(os.environ, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9222 --remote-allow-origins=*"))
-time.sleep(6)
+drawn = until(lambda: max(ImageGrab.grab().getpixel((MID, 2))[:3]) < 60, 30)
+check(drawn, "the bar shows by itself after starting")
 picture("0-started")
 print("running:", app.poll() is None, "window:", window(), "shown:", user.IsWindowVisible(window()))
 print(subprocess.run(["powershell", "-NoProfile", "Get-CimInstance Win32_Process -Filter \"name='msedgewebview2.exe'\" | Select-Object -First 1 -Expand CommandLine"], capture_output=True, text=True).stdout)
@@ -309,31 +310,45 @@ try:
     check(until(page.open, 3), "Ctrl+Alt+Space opens it")
     time.sleep(0.6)
     check(user.GetForegroundWindow() == window(), "and gives it the keyboard")
+    keys(0x11, 0x33)
+    check(until(lambda: "second copied line" in page.text(), 3), "Ctrl+3 goes to the third tab")
     keys(0x1B)
     check(until(lambda: not page.open(), 3), "Escape closes it")
+    check(user.GetForegroundWindow() != window(), "and the keyboard goes back")
 
     # Shelf: a real file, dragged from a File Explorer window and back out to another one.
-    import comtypes.client
-    shell = comtypes.client.CreateObject("Shell.Application")
-
     def explorer(folder, x):
         os.startfile(folder)
-        view = until(lambda: next(v for v in shell.Windows() if v.Document.Folder.Self.Path.lower() == str(folder).lower()), 20)
-        if not view:
-            return None
-        view.Left, view.Top, view.Width, view.Height = x, 330, 480, 400
-        user.SetForegroundWindow(view.HWND)
-        time.sleep(1.5)
-        return view
+
+        def find():
+            found = []
+
+            @c.WINFUNCTYPE(c.c_bool, w.HWND, w.LPARAM)
+            def look(h, _):
+                name, text = c.create_unicode_buffer(64), c.create_unicode_buffer(200)
+                user.GetClassNameW(w.HWND(h), name, 64)
+                user.GetWindowTextW(w.HWND(h), text, 200)
+                if name.value == "CabinetWClass" and folder.name in text.value:
+                    found.append(h)
+                return True
+            user.EnumWindows(look, 0)
+            return found and found[0]
+        h = until(find, 20)
+        if h:
+            time.sleep(1.5)
+            user.MoveWindow(w.HWND(h), x, 330, 490, 390, True)
+            user.SetForegroundWindow(h)
+            time.sleep(1.5)
+        return h
 
     a = explorer(drop, 10)
-    b = explorer(take, WIDE - 490)
+    b = explorer(take, WIDE - 500)
     check(a and b, "File Explorer windows opened")
     if a and b:
         import uiautomation as ui
-        item = ui.ControlFromHandle(a.HWND).ListItemControl(searchDepth=20, RegexName="report.*")
+        item = ui.ControlFromHandle(a).ListItemControl(searchDepth=20, RegexName="report.*")
         r = item.BoundingRectangle
-        user.SetForegroundWindow(a.HWND)
+        user.SetForegroundWindow(a)
         move(r.left + 30, (r.top + r.bottom) // 2)
         button(True)
         move(r.left + 60, (r.top + r.bottom) // 2 + 10)

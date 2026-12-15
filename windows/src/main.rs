@@ -3,7 +3,7 @@
 //! same code as on the Mac; this crate is the window around them and the Windows parts.
 #![windows_subsystem = "windows"]
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -49,6 +49,8 @@ pub struct Signals {
     pinned: AtomicBool,
     timer: AtomicBool,
     extra: AtomicU32,
+    /// The window that had the keyboard before the panel opened.
+    before: AtomicIsize,
 }
 
 impl Signals {
@@ -171,7 +173,6 @@ fn hover(app: tauri::AppHandle, window: tauri::WebviewWindow, signals: Arc<Signa
     let (mut peek, mut attention, mut timer) = (None::<String>, false, false);
     let mut was_down = false;
     let mut declined = false;
-    let mut before = 0;
     win::click_through(hwnd, true);
 
     loop {
@@ -222,7 +223,9 @@ fn hover(app: tauri::AppHandle, window: tauri::WebviewWindow, signals: Arc<Signa
                 if pinned || rested || since.elapsed() >= OPEN_DWELL {
                     open = true;
                     outside = None;
-                    before = win::front();
+                    if !pinned {
+                        signals.before.store(win::front(), Ordering::Relaxed);
+                    }
                     open_flag.store(true, Ordering::Relaxed);
                     win::click_through(hwnd, false);
                     let _ = app.emit("island-expanded", true);
@@ -245,7 +248,7 @@ fn hover(app: tauri::AppHandle, window: tauri::WebviewWindow, signals: Arc<Signa
             win::click_through(hwnd, true);
             // Hand the keyboard back to the app that had it.
             if win::front() == hwnd {
-                win::focus(before);
+                win::focus(signals.before.load(Ordering::Relaxed));
             }
             let _ = app.emit("island-expanded", false);
         }
@@ -320,8 +323,10 @@ fn tray(app: &tauri::App, signals: Arc<Signals>) -> tauri::Result<()> {
 /// Opens the panel and gives it the keyboard. Escape or a click outside lets it close.
 fn open_for_keyboard(app: &tauri::AppHandle, signals: &Signals) {
     signals.pinned.store(true, Ordering::Relaxed);
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_focus();
+    if let Some(hwnd) = app.get_webview_window("main").and_then(|w| w.hwnd().ok()) {
+        // Remembered before the panel takes the keyboard, so closing gives it back.
+        signals.before.store(win::front(), Ordering::Relaxed);
+        win::focus(hwnd.0 as isize);
     }
     let _ = app.emit("island-focus", ());
 }
