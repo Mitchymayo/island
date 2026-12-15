@@ -1,0 +1,49 @@
+name: windows
+
+on:
+  push:
+    branches: [main, windows]
+    paths: ["windows/**", "src/**", "src-tauri/src/agency.rs", "package*.json", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            windows/target
+          key: windows-${{ hashFiles('windows/Cargo.lock') }}
+      - run: npm ci
+      - run: npm run build
+      - name: Test
+        working-directory: windows
+        run: cargo test --locked
+      - name: Build
+        working-directory: windows
+        run: cargo build --release --locked --features tauri/custom-protocol --example claude --bin island
+      - uses: actions/upload-artifact@v4
+        with: { name: island-windows, path: windows/target/release/island.exe }
+      - name: Use it with a real mouse
+        shell: pwsh
+        run: |
+          pip install --quiet pillow websocket-client comtypes uiautomation
+          python windows/verify/drive.py windows/target/release/island.exe windows/target/release/examples/claude.exe shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: pictures, path: shots }
+
+  claude-on-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: ./windows/verify/real-claude.ps1

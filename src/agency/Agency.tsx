@@ -4,7 +4,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { GlassButton } from "@/components/liquid-glass";
-import { call, Pill, Seg, useGrow, useWhile } from "../App";
+import { call, onWindows, Pill, Seg, useGrow, useWhile } from "../App";
 import { PixelWorker, type State } from "./Worker";
 import "./agency.css";
 
@@ -23,6 +23,9 @@ const sample = {
     .map((state, i) => ({ id: i === 6 ? "" : `a8d9c2b${i}`, pid: 100 + i, name: i === 6 ? "Fix the login form" : `Make the app faster · ${i + 1}`, folder: i === 6 ? "another-project" : "island-rs", state, waiting_for: state === "waiting" ? "permission prompt" : "" }))
     .slice(0, new URLSearchParams(location.search).has("none") ? 0 : new URLSearchParams(location.search).has("few") ? 4 : 8) as Worker[],
 };
+
+const CHOOSE = "choose";
+const named = (path: string): Project => ({ name: path.split("\\").filter(Boolean).pop() ?? path, path });
 
 const words: Record<State, string> = { working: "Working", waiting: "Needs you", done: "Done", failed: "Failed", stopped: "Stopped", resting: "Idle" };
 const live = (s: State) => s === "working" || s === "waiting";
@@ -67,8 +70,11 @@ export function AgencyTab({ open, grow }: { open: boolean; grow: (px: number) =>
   useEffect(() => {
     if (!open) return;
     call<Project[]>("projects", undefined, sample.projects).then((list) => {
-      const root = list[0]?.path.replace(/\/[^/]+$/, "");
+      const root = onWindows ? "" : list[0]?.path.replace(/\/[^/]+$/, "");
       const all = root ? [...list, { name: "All of Developer", path: root }] : list;
+      // On Windows a folder can be chosen by hand, as projects are kept in many places there.
+      const chosen = onWindows ? saved("chosen") : "";
+      if (chosen && !all.some((p) => p.path === chosen)) all.unshift(named(chosen));
       setProjects(all);
       setDir((d) => (all.some((p) => p.path === d) ? d : (all[0]?.path ?? "")));
     }, (e) => setNote(String(e)));
@@ -87,6 +93,14 @@ export function AgencyTab({ open, grow }: { open: boolean; grow: (px: number) =>
     call<Check>("agency_check", { dir }, sample.check).then((c) => { if (current) setCheck(c); }, (e) => { if (current) setNote(String(e)); });
     return () => { current = false; };
   }, [open, dir, mode]);
+
+  const choose = async () => {
+    const path = await call<string | null>("pick_folder", undefined, null);
+    if (!path) return;
+    localStorage.setItem("agency.chosen", path);
+    setProjects((list) => (list.some((p) => p.path === path) ? list : [named(path), ...list]));
+    setDir(path);
+  };
 
   // What is on screen is what gets sent.
   const sending = show === "new" && rewritten ? rewritten.text : prompt;
@@ -114,7 +128,7 @@ export function AgencyTab({ open, grow }: { open: boolean; grow: (px: number) =>
     setUntrusted(false);
     try {
       const r = await call<Launched>("agency_launch", { prompt: sending, count, mode, dir }, { started: count, reports: null, error: null });
-      const where = r.reports ? ` Reports: ${r.reports.replace(/^\/Users\/[^/]+/, "~")}` : "";
+      const where = r.reports ? ` Reports: ${r.reports.replace(/^(\/|[A-Z]:\\)Users[/\\][^/\\]+/, "~")}` : "";
       setNote(r.error ? `${r.started} of ${count} started, then it stopped: ${r.error}${where}` : `${r.started} started.${where}`);
       // Emptied so a second press cannot start the same job twice by accident.
       setLast(sending);
@@ -164,8 +178,10 @@ export function AgencyTab({ open, grow }: { open: boolean; grow: (px: number) =>
         />
 
         <div className="flex items-center gap-2">
-          <select aria-label="Folder" value={dir} onChange={(e) => setDir(e.target.value)} className={`h-7 min-w-0 flex-1 appearance-none truncate rounded-full px-3 text-[12px] ${field}`}>
+          <select aria-label="Folder" value={dir} onChange={(e) => (e.target.value === CHOOSE ? void choose() : setDir(e.target.value))} className={`h-7 min-w-0 flex-1 appearance-none truncate rounded-full px-3 text-[12px] ${field}`}>
             {projects.map((p) => <option key={p.path} value={p.path}>{p.name}</option>)}
+            {onWindows && !projects.length && <option value="">No folder yet</option>}
+            {onWindows && <option value={CHOOSE}>Choose a folder…</option>}
           </select>
           <div role="group" aria-label="Number of sessions" className="flex h-7 shrink-0 items-center rounded-full bg-white/[0.08] ring-1 ring-white/[0.14] ring-inset">
             <button type="button" aria-label="One session fewer" disabled={count <= 1} onClick={() => setCount(count - 1)} className="step">−</button>
@@ -210,7 +226,7 @@ function Bay({ worker: w, onChange, onError }: { worker: Worker; onChange: () =>
 
   return (
     <li className="bay" data-state={w.state}>
-      <button type="button" className="bay-open" title={`${name}\n${words[w.state]}, ${detail}\nClick to open it in Terminal`} aria-label={`Open ${name}, ${words[w.state]}, ${detail}`} onClick={() => (w.id ? run("agency_open", { id: w.id }) : run("focus_session", { pid: w.pid }))}>
+      <button type="button" className="bay-open" title={`${name}\n${words[w.state]}, ${detail}\nClick to open it in ${onWindows ? "a terminal" : "Terminal"}`} aria-label={`Open ${name}, ${words[w.state]}, ${detail}`} onClick={() => (w.id ? run("agency_open", { id: w.id }) : run("focus_session", { pid: w.pid }))}>
         <span className="stage"><PixelWorker state={w.state} hat={hatOf(w)} scale={2.5} /></span>
         <span className="bay-name"><span>{number ? name.slice(0, -number.length) : name}</span>{number}</span>
         <b>{words[w.state]}</b>

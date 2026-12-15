@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Capability for the panel",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

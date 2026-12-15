@@ -11,7 +11,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::actions::{checked_dir, claude_bin, home};
 
 const MAX_SESSIONS: u8 = 8;
-const MAX_PROMPT: usize = 60_000;
+/// Windows takes at most 32,767 characters for a whole command.
+const MAX_PROMPT: usize = if cfg!(windows) { 28_000 } else { 60_000 };
 /// The same text as the `handoff` skill, so the button and the skill cannot drift apart.
 const HANDOFF: &str = include_str!("../../skills/handoff/SKILL.md");
 /// The page tells this error apart to offer opening the folder once.
@@ -40,11 +41,30 @@ pub struct Worker {
 /// Runs `claude` through a login shell. An app started from Finder has a bare PATH, and the
 /// sessions would inherit it and not find the user's tools. Arguments are passed on as they
 /// are, never as shell text.
+#[cfg(unix)]
 fn claude(dir: &Path) -> Result<Command, String> {
-    let bin = claude_bin().ok_or("Claude Code was not found. Install it, then try again.")?;
+    let bin = claude_bin().ok_or(MISSING)?;
     let mut cmd = Command::new("/bin/zsh");
-    cmd.args(["-lc", "exec \"$0\" \"$@\""]).arg(bin).current_dir(dir).stdin(Stdio::null());
+    cmd.args(["-lc", "exec \"$0\" \"$@\""]).arg(bin).current_dir(dir);
     Ok(cmd)
+}
+
+/// Windows gives every app the user's whole PATH, so Claude is started directly.
+#[cfg(windows)]
+fn claude(dir: &Path) -> Result<Command, String> {
+    let mut cmd = crate::actions::quiet(claude_bin().ok_or(MISSING)?);
+    cmd.current_dir(dir);
+    Ok(cmd)
+}
+
+const MISSING: &str = "Claude Code was not found. Install it, then try again.";
+
+/// A small helper command, without a console window on Windows.
+fn plain(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[cfg(windows)]
+    return crate::actions::quiet(program);
+    #[cfg(unix)]
+    Command::new(program)
 }
 
 /// Runs a command to its end, or stops it after `secs`, so a stuck `claude` cannot freeze the
@@ -122,16 +142,27 @@ fn read_workers(json: &[u8]) -> Option<Vec<Worker>> {
 
 /// The project a session works in, also when it sits in a copy under `.claude/worktrees`.
 fn project_name(cwd: &str) -> String {
-    let project = cwd.split("/.claude/worktrees/").next().unwrap_or(cwd);
-    Path::new(project).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()
+    let cwd = if cfg!(windows) { cwd.replace('\\', "/") } else { cwd.to_string() };
+    let project = cwd.split("/.claude/worktrees/").next().unwrap_or(&cwd);
+    project.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string()
+}
+
+fn workers() -> Result<Vec<Worker>, String> {
+    let mut cmd = plain(claude_bin().ok_or(MISSING)?);
+    cmd.args(["agents", "--json", "--all"]);
+    read_workers(run(cmd, None, 20)?.1.as_bytes()).ok_or_else(|| "Claude Code gave no session list.".to_string())
 }
 
 #[tauri::command(async)]
 pub fn agency_workers() -> Result<Vec<Worker>, String> {
-    let bin = claude_bin().ok_or("Claude Code was not found. Install it, then try again.")?;
-    let mut cmd = Command::new(bin);
-    cmd.args(["agents", "--json", "--all"]);
-    read_workers(run(cmd, None, 20)?.1.as_bytes()).ok_or_else(|| "Claude Code gave no session list.".to_string())
+    workers()
+}
+
+/// Names of the sessions that wait for an answer. The Mac has its own watcher for this.
+#[cfg(windows)]
+pub fn waiting_names() -> Vec<String> {
+    let waiting = workers().unwrap_or_default().into_iter().filter(|w| w.state == "waiting");
+    waiting.map(|w| if w.name.is_empty() { w.folder } else { w.name }).collect()
 }
 
 /// The first words of the prompt, for the names under the workers.
@@ -156,7 +187,7 @@ fn prompt_for(prompt: &str, report: Option<&Path>) -> String {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("/usr/bin/git").arg("-C").arg(dir).args(args).output().ok()?;
+    let out = plain(if cfg!(windows) { "git" } else { "/usr/bin/git" }).arg("-C").arg(dir).args(args).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
@@ -212,7 +243,7 @@ pub fn agency_launch(prompt: String, count: u8, mode: Mode, dir: Option<String>)
     }
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let name = title(&prompt);
-    let reports = (mode == Mode::Research).then(|| home().join("Developer/agency-reports").join(format!("{stamp}-{}", name.to_lowercase().replace([' ', '.', '\''], "-"))));
+    let reports = (mode == Mode::Research).then(|| home().join(if cfg!(windows) { "agency-reports" } else { "Developer/agency-reports" }).join(format!("{stamp}-{}", name.to_lowercase().replace([' ', '.', '\''], "-"))));
     if let Some(folder) = &reports {
         std::fs::create_dir_all(folder).map_err(|e| format!("Could not make the reports folder: {e}"))?;
     }
@@ -305,7 +336,15 @@ fn checked_id(id: &str) -> Result<&str, String> {
     if (6..=40).contains(&id.len()) && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') { Ok(id) } else { Err("That session is no longer in the list.".into()) }
 }
 
+/// Opens a background session in a new terminal window.
+#[cfg(windows)]
+#[tauri::command(async)]
+pub fn agency_open(id: String) -> Result<(), String> {
+    crate::actions::claude_in_terminal(&home(), &["attach", checked_id(&id)?])
+}
+
 /// Opens a background session in a new Terminal window.
+#[cfg(unix)]
 #[tauri::command(async)]
 pub fn agency_open(id: String) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
@@ -343,8 +382,8 @@ pub fn agency_clear(id: String) -> Result<(), String> {
     let Some(mut said) = remove()? else { return Ok(()) };
     // The `graft` code map writes a folder into every copy, which makes a copy nobody changed
     // look changed. When that is the only difference, the folder goes to the Trash, not away,
-    // in case a session put something in it, and Claude is asked again.
-    if let Some(copy) = named_copy(&said) {
+    // in case a session put something in it, and Claude is asked again. Mac only for now.
+    if let Some(copy) = named_copy(&said).filter(|_| cfg!(unix)) {
         if git(&copy, &["status", "--porcelain"]).as_deref() == Some("?? graft/") && copy.join("graft/.graph").is_dir() {
             let name = copy.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let _ = std::fs::rename(copy.join("graft"), home().join(".Trash").join(format!("graft {name} {id}")));
@@ -398,6 +437,14 @@ mod tests {
         assert!(read_workers(b"not json").is_none());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_project_copy_has_the_projects_name() {
+        assert_eq!(project_name(r"C:\code\app\.claude\worktrees\agency-1-1"), "app");
+        assert_eq!(project_name(r"C:\code\app"), "app");
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_stuck_command_is_stopped() {
         let mut cmd = Command::new("/bin/sleep");

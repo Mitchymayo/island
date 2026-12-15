@@ -28,7 +28,14 @@ type Memory = { used_gb: number; total_gb: number; swap_gb: number; apps: { pid:
 type Git = { branch: string; ahead: number; behind: number; changed: number; pr: string | null; run: { name: string; status: string; conclusion: string } | null };
 type Output = { id: number; name: string; current: boolean };
 
-const tabs: { value: Tab; label: string }[] = [
+/** The Windows version has fewer tabs so far, no notch and no glass. "?windows" shows it in a browser. */
+export const onWindows = navigator.userAgent.includes("Windows") || new URLSearchParams(location.search).has("windows");
+const windowsTabs: Tab[] = ["info", "agency", "clip", "shelf"];
+/** Commands the Windows version does not have. They answer with nothing. */
+const macOnly = ["next_event", "set_project", "tour_demo", "set_held"];
+const fileManager = onWindows ? "File Explorer" : "Finder";
+
+const tabs = ([
   { value: "info", label: "Info" },
   { value: "dev", label: "Dev" },
   { value: "agency", label: "Agency" },
@@ -36,12 +43,17 @@ const tabs: { value: Tab; label: string }[] = [
   { value: "music", label: "Music" },
   { value: "shelf", label: "Shelf" },
   { value: "more", label: "More" },
-];
+] as { value: Tab; label: string }[]).filter((t) => !onWindows || windowsTabs.includes(t.value));
 
 const inTauri = "__TAURI_INTERNALS__" in window;
 
 /** The first-run walkthrough. Each step shows the real tab with a caption under it. */
-const tour: { tab: Tab; title: string; text: string }[] = [
+const tour: { tab: Tab; title: string; text: string }[] = onWindows ? [
+  { tab: "info", title: "Welcome to Island", text: "Rest the pointer on the small bar at the top of the screen to open this panel. Ctrl+Alt+Space opens it from the keyboard." },
+  { tab: "agency", title: "Agency", text: "Hand one prompt to up to 8 Claude sessions at once and watch each one work. The one waving needs you. Click it to open it." },
+  { tab: "clip", title: "Clip", text: "The last 30 things you copied. Click one to copy it again. Passwords from password managers are skipped." },
+  { tab: "shelf", title: "Shelf", text: "Drag files up to the bar and wait a moment for the panel, then drop them here. Drag them out anywhere later." },
+] : [
   { tab: "info", title: "Welcome to Island", text: "Rest the pointer on the notch, or click it, to open this panel. Control-Option-Space opens it from the keyboard." },
   { tab: "info", title: "Info", text: "Your Mac at a glance, the next calendar event and a timer. Click the CPU tile to see the busiest apps and quit one." },
   { tab: "dev", title: "Dev", text: "Pick a project, then open Terminal or Claude in it. See Claude sessions, listening ports and git status below." },
@@ -70,6 +82,7 @@ function loadTabPrefs(): TabPrefs {
 const demo = !inTauri && new URLSearchParams(location.search).has("demo");
 
 export function call<T>(cmd: string, args?: Record<string, unknown>, sample?: T): Promise<T> {
+  if (onWindows && macOnly.includes(cmd)) return Promise.resolve(null as T);
   return inTauri ? invoke<T>(cmd, args) : Promise.resolve(sample as T);
 }
 
@@ -190,7 +203,7 @@ export default function App() {
     readLayout();
     invoke<boolean>("is_expanded").then(setOpen);
     // The Claude shortcut works before the Dev tab has ever been opened.
-    invoke("set_project", { dir: localStorage.getItem("island.dir") || null });
+    call("set_project", { dir: localStorage.getItem("island.dir") || null });
     const off = [
       listen<boolean>("island-expanded", (e) => setOpen(e.payload)),
       listen<Stats>("island-stats", (e) => setStats(e.payload)),
@@ -208,7 +221,7 @@ export default function App() {
         if (p.type !== "drop") return setDropSide(side);
         setDropSide(null);
         if (side === "claude" && p.paths.length === 1 && (await invoke<boolean>("is_dir", { path: p.paths[0] }))) {
-          setTab("dev");
+          if (!onWindows) setTab("dev");
           invoke("launch_claude", { dir: p.paths[0] }).catch((err) => setNotice(String(err)));
         } else {
           await invoke("shelf_add", { paths: p.paths });
@@ -245,7 +258,7 @@ export default function App() {
         setPrompt(null);
         call("set_pinned", { on: false });
         call("set_held", { on: false });
-      } else if (e.metaKey && e.key >= "1" && e.key <= String(shownRef.current.length)) {
+      } else if ((onWindows ? e.ctrlKey : e.metaKey) && e.key >= "1" && e.key <= String(shownRef.current.length)) {
         e.preventDefault();
         setTab(shownRef.current[Number(e.key) - 1].value);
       }
@@ -272,7 +285,7 @@ export default function App() {
     if (i >= 0 && i < shownTabs.length) setTab(shownTabs[i].value);
   };
 
-  const top = Math.max(layout.notch_h, 28);
+  const top = onWindows ? 12 : Math.max(layout.notch_h, 28);
 
   // Deep press: pressing harder on the top of the panel (the notch and the row of tabs)
   // holds the panel open, and pressing harder again lets it go. The mark under the notch
@@ -322,6 +335,7 @@ export default function App() {
           <p className="demo-hint" data-show={!open}>Rest the pointer on the notch, or tap it</p>
         </>
       )}
+      {onWindows && <div className="win-panel" data-show={open ? "open" : peek ? "peek" : wings[0] && wingLeft != null ? "timer" : "bar"} style={{ "--extra": `${extra}px` } as React.CSSProperties} aria-hidden="true" />}
       {/* One line under the notch while the panel is closed. */}
       <div className="peek" data-show={!open && !!peek} style={{ width: layout.peek_w - 28 }} aria-live="polite">
         <span className="min-w-0 truncate">{peek?.[0]}</span>
@@ -608,9 +622,11 @@ function Info({ open, stats, grow }: { open: boolean; stats: Stats | null; grow:
         <button type="button" className="rounded-[14px] text-left outline-none transition-colors hover:bg-white/[0.08] focus-visible:ring-2 focus-visible:ring-white/70" title="Show what is using memory" onClick={() => setShowApps("mem")}>
           <Tile label="MEM ›" value={stats ? `${Math.round(stats.mem)}%` : "…"} />
         </button>
-        <button type="button" className="rounded-[14px] text-left outline-none transition-colors hover:bg-white/[0.08] focus-visible:ring-2 focus-visible:ring-white/70" title="Show what is using storage" onClick={() => setShowApps("disk")}>
-          <Tile label="SSD free ›" value={stats ? `${Math.round(stats.disk_free_gb)}G` : "…"} />
-        </button>
+        {onWindows ? <Tile label="Disk free" value={stats ? `${Math.round(stats.disk_free_gb)}G` : "…"} /> : (
+          <button type="button" className="rounded-[14px] text-left outline-none transition-colors hover:bg-white/[0.08] focus-visible:ring-2 focus-visible:ring-white/70" title="Show what is using storage" onClick={() => setShowApps("disk")}>
+            <Tile label="SSD free ›" value={stats ? `${Math.round(stats.disk_free_gb)}G` : "…"} />
+          </button>
+        )}
       </div>
       {event && event.access !== "denied" && (
         <div className="flex h-6 items-center gap-2 px-1 text-[12px] text-neutral-300">
@@ -947,10 +963,10 @@ function Shelf({ version, onNotice }: { version: number; onNotice: (s: string) =
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2 px-1">
       <div className="flex items-center justify-between text-[11px] text-neutral-300">
-        <span>{items.length ? "Drag an item out to move it. Click its name to show it in Finder." : ""}</span>
+        <span>{items.length ? `Drag an item out to move it. Click its name to show it in ${fileManager}.` : ""}</span>
         {items.length > 0 && <Pill onClick={() => act("shelf_clear")}>Clear</Pill>}
       </div>
-      {items.length === 0 && <p className="flex flex-1 items-center justify-center px-6 text-center text-sm text-neutral-400">Drag files to the notch to hold them here.</p>}
+      {items.length === 0 && <p className="flex flex-1 items-center justify-center px-6 text-center text-sm text-neutral-400">{onWindows ? "Drag files to the top of the screen to hold them here." : "Drag files to the notch to hold them here."}</p>}
       <ul className="grid min-h-0 grid-cols-2 gap-1.5 overflow-y-auto overscroll-contain">
         {items.map((it) => <ShelfRow key={it.path} item={it} act={act} onNotice={onNotice} />)}
       </ul>
@@ -958,17 +974,33 @@ function Shelf({ version, onNotice }: { version: number; onNotice: (s: string) =
   );
 }
 
+/** Calls `start` once the pointer has moved a little with the button down. */
+function dragOnWindows(el: HTMLElement, start: () => void) {
+  let from: [number, number] | null = null;
+  const down = (e: PointerEvent) => { if (e.button === 0) from = [e.clientX, e.clientY]; };
+  const move = (e: PointerEvent) => {
+    if (!from || !(e.buttons & 1)) { from = null; return; }
+    if (Math.hypot(e.clientX - from[0], e.clientY - from[1]) < 6) return;
+    from = null;
+    start();
+  };
+  el.addEventListener("pointerdown", down);
+  window.addEventListener("pointermove", move);
+  return () => { el.removeEventListener("pointerdown", down); window.removeEventListener("pointermove", move); };
+}
+
 function ShelfRow({ item, act, onNotice }: { item: ShelfItem; act: (cmd: string, args?: Record<string, unknown>) => void; onNotice: (s: string) => void }) {
   const ref = useRef<HTMLLIElement>(null);
-  // Dragging the row starts a real macOS drag of the file itself.
+  // Dragging the row starts a real drag of the file itself.
   useEffect(() => {
     if (!inTauri || !ref.current) return;
+    if (onWindows) return dragOnWindows(ref.current, () => call("shelf_drag", { path: item.path }).catch((e) => onNotice(String(e))));
     return draggable(ref.current, { type: "file", path: item.path }, { onError: (e) => onNotice(String(e)) });
   }, [item.path, onNotice]);
 
   return (
     <li ref={ref} className="flex min-w-0 cursor-grab items-center gap-1 rounded-[12px] bg-white/[0.07] py-1 pr-1 pl-2.5 ring-1 ring-white/[0.12] ring-inset active:cursor-grabbing">
-      <button type="button" title="Show in Finder" onClick={() => call("reveal", { path: item.path }).catch((e) => onNotice(String(e)))} className="min-w-0 flex-1 truncate rounded text-left text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-white/70">
+      <button type="button" title={`Show in ${fileManager}`} onClick={() => call("reveal", { path: item.path }).catch((e) => onNotice(String(e)))} className="min-w-0 flex-1 truncate rounded text-left text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-white/70">
         {item.is_dir ? "▸ " : ""}{item.name}
       </button>
       {item.is_dir && <Pill onClick={() => call("launch_claude", { dir: item.path }).catch((e) => onNotice(String(e)))}>Claude</Pill>}
