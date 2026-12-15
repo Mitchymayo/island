@@ -19,6 +19,7 @@ user.FindWindowW.restype = user.GetForegroundWindow.restype = user.WindowFromPoi
 user.SetForegroundWindow.argtypes = user.IsWindowVisible.argtypes = [w.HWND]
 WIDE = user.GetSystemMetrics(0)
 MID = WIDE // 2
+BOX = 490 if WIDE < 1500 else 800
 failed = []
 
 
@@ -155,8 +156,21 @@ def set_clipboard(text, private=False):
 home = Path(os.environ["USERPROFILE"])
 project = home / "source" / "repos" / "sample"
 untrusted = home / "source" / "repos" / "untrusted-sample"
+drop = home / "island-drop"
+take = home / "island-take"
+
+
+def writable(undo, path, _):
+    os.chmod(path, 0o700)  # Git's own files are read-only.
+    undo(path)
+
+
+for p in (project, untrusted, drop, take):
+    shutil.rmtree(p, onexc=writable) if p.exists() else None
+    p.mkdir(parents=True)
+for n in ("stand-in-claude.json", "stand-in-claude.log"):
+    (home / n).unlink(missing_ok=True)
 for p in (project, untrusted):
-    p.mkdir(parents=True, exist_ok=True)
     (p / "a.txt").write_text("a")
     for cmd in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "a"]):
         subprocess.run(["git", "-C", str(p), *cmd], check=True)
@@ -165,10 +179,6 @@ claude = home / ".local" / "bin" / "claude.exe"
 claude.parent.mkdir(parents=True, exist_ok=True)
 check(not claude.exists(), "no Claude Code was there before")
 shutil.copy(stand_in, claude)
-drop = home / "island-drop"
-take = home / "island-take"
-for p in (drop, take):
-    p.mkdir(exist_ok=True)
 (drop / "report.txt").write_text("hello")
 (drop / "control.txt").write_text("hello")
 
@@ -190,6 +200,7 @@ page = Page()
 try:
     check(until(lambda: user.IsWindowVisible(window())), "the window is there")
     time.sleep(2)
+    page("localStorage.clear()")
     page("localStorage.setItem('island.tour', '1')")
     page("location.reload()")
     time.sleep(2)
@@ -337,13 +348,13 @@ try:
         h = until(find, 20)
         if h:
             time.sleep(1.5)
-            user.MoveWindow(w.HWND(h), x, 330, 490, 390, True)
+            user.MoveWindow(w.HWND(h), x, 330, BOX, 390, True)
             user.SetForegroundWindow(h)
             time.sleep(1.5)
         return h
 
     a = explorer(drop, 10)
-    b = explorer(take, WIDE - 500)
+    b = explorer(take, WIDE - BOX - 10)
     check(a and b, "File Explorer windows opened")
     if a and b:
         import uiautomation as ui
@@ -409,6 +420,17 @@ try:
             button(False)
             check(until(lambda: (take / "report.txt").exists(), 6), "dragged out, it lands in the other folder")
         picture("15-end")
+
+    # A film or a game has the screen to itself.
+    show = subprocess.Popen([sys.executable, "-c", "import tkinter as t; r=t.Tk(); r.attributes('-fullscreen', 1); r.configure(bg='#2f7'); r.mainloop()"])
+    time.sleep(4)
+    move(MID, 2)
+    time.sleep(1.5)
+    picture("15-full-screen-app")
+    check(not user.IsWindowVisible(window()) and not page.open(), "a full-screen app is left alone")
+    show.kill()
+    leave()
+    check(until(lambda: user.IsWindowVisible(window()), 5), "and the bar comes back after it")
 
     # A window dragged to the top edge is about to be maximized, so the panel stays away.
     n = subprocess.Popen(["notepad.exe"])

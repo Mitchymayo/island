@@ -3,6 +3,7 @@ name: windows
 on:
   push:
     branches: [main, windows]
+    tags: ["windows-v*"]
     paths: ["windows/**", "src/**", "src-tauri/src/agency.rs", "package*.json", ".github/workflows/windows.yml"]
   workflow_dispatch:
 
@@ -32,14 +33,45 @@ jobs:
         run: cargo build --release --locked --features tauri/custom-protocol --example claude --bin island
       - uses: actions/upload-artifact@v4
         with: { name: island-windows, path: windows/target/release/island.exe }
+      - name: Virus scan
+        shell: pwsh
+        run: |
+          $mp = Get-ChildItem "C:\ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe", "C:\Program Files\Windows Defender\MpCmdRun.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          & $mp -Scan -ScanType 3 -File (Resolve-Path windows/target/release/island.exe) -DisableRemediation
+          "scan exit code: $LASTEXITCODE (0 is clean, 2 is a find or a scan that could not run)"
+          exit $LASTEXITCODE
       - name: Use it with a real mouse
         shell: pwsh
         run: |
           pip install --quiet pillow websocket-client uiautomation
           python windows/verify/drive.py windows/target/release/island.exe windows/target/release/examples/claude.exe shots
+      - name: Again on a screen like a laptop's, at 150%
+        shell: pwsh
+        run: |
+          python windows/verify/scale.py
+          if ($LASTEXITCODE) { exit 1 }
+          python windows/verify/drive.py windows/target/release/island.exe windows/target/release/examples/claude.exe shots/at-150
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: pictures, path: shots }
+
+  # Only for a tag such as windows-v0.1.0. The proof says which commit the file was built from:
+  #   gh attestation verify island.exe --repo Mitchymayo/island
+  release:
+    if: startsWith(github.ref, 'refs/tags/windows-v')
+    needs: [build, claude-on-windows]
+    runs-on: ubuntu-latest
+    permissions: { contents: write, id-token: write, attestations: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: island-windows }
+      - uses: actions/attest-build-provenance@v3
+        with: { subject-path: island.exe }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          sha256sum island.exe > island.exe.sha256
+          gh release create "$GITHUB_REF_NAME" island.exe island.exe.sha256 --title "Island for Windows ${GITHUB_REF_NAME#windows-v}" --notes-file windows/FIRST-RUN.md
 
   claude-on-windows:
     runs-on: windows-latest

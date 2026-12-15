@@ -59,6 +59,17 @@ Three switches under More, Settings edit files outside the app, and each makes a
 - **Command pings** adds one line to `~/.zshrc` so long shell commands show a line when they finish.
 - **Claude usage** adds a status line to `~/.claude/settings.json`, only if you do not already have one.
 
+## Windows
+
+`windows/` holds a Windows 10 and 11 version with four tabs: Info, Agency, Clip and Shelf. A PC has no notch, so a small bar at the top centre of the screen opens the panel: rest the pointer on it, or press Ctrl+Alt+Space. It stays out of the way of full-screen apps. Agency needs [Claude Code](https://claude.com/claude-code) for Windows.
+
+```sh
+npm install && npm run build
+cd windows && cargo build --release
+```
+
+GitHub Actions builds it on every change and uses it with a real mouse on a Windows desktop (`windows/verify/drive.py`), at 100% and 150% scaling. First run: [windows/FIRST-RUN.md](windows/FIRST-RUN.md).
+
 ## Status
 
 A personal project, shared as is. Tested on one MacBook Pro. Not tested with a second display.
