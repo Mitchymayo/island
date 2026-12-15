@@ -471,7 +471,8 @@ export function useGrow(ref: React.RefObject<HTMLElement | null>, active: boolea
       if (asked.current) grow((asked.current = 0));
       return;
     }
-    const content = Array.from(el.children).reduce((sum, c) => sum + (c as HTMLElement).offsetHeight, 0);
+    // Text heights on Windows are not whole pixels, and a fraction too little shows a scrollbar.
+    const content = Array.from(el.children).reduce((sum, c) => sum + (c as HTMLElement).offsetHeight, onWindows ? 2 : 0);
     // The box's height when the panel is at its usual size, whatever size it is right now.
     const usual = el.clientHeight - (island.offsetHeight - PANEL_H);
     const need = Math.round(Math.min(MAX_EXTRA, Math.max(0, content - usual)));

@@ -165,6 +165,12 @@ def writable(undo, path, _):
     undo(path)
 
 
+# Folder windows from an earlier run still show the folders as they were.
+user.FindWindowExW.restype = w.HWND
+old = None
+while old := user.FindWindowExW(None, old and w.HWND(old), "CabinetWClass", None):
+    user.PostMessageW(w.HWND(old), 0x10, 0, 0)
+time.sleep(2)
 for p in (project, untrusted, drop, take):
     shutil.rmtree(p, onexc=writable) if p.exists() else None
     p.mkdir(parents=True)
@@ -295,6 +301,8 @@ try:
     check(until(lambda: page("document.querySelectorAll('.bay').length") == 4, 15), "four sessions start")
     time.sleep(9)
     picture("9-agency-sessions")
+    over = page("(e => e.scrollHeight - e.clientHeight)(document.querySelector('.bays').closest('.overflow-y-auto'))")
+    check(over == 0, f"everything fits without a scrollbar ({over})")
     states = page("[...document.querySelectorAll('.bay b')].map(e => e.textContent).join()") or ""
     check("Needs you" in states and "Done" in states and "Working" in states, f"each state shows ({states})")
     log = [json.loads(l) for l in (home / "stand-in-claude.log").read_text(encoding="utf-8").splitlines()]
@@ -348,7 +356,7 @@ try:
         h = until(find, 20)
         if h:
             time.sleep(1.5)
-            user.MoveWindow(w.HWND(h), x, 330, BOX, 390, True)
+            user.MoveWindow(w.HWND(h), x, 330, BOX, 390 if WIDE < 1500 else 640, True)
             user.SetForegroundWindow(h)
             time.sleep(1.5)
         return h
