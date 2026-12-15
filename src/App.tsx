@@ -9,14 +9,14 @@ import { draggable } from "./vendor/dragout.js";
 
 type Tab = "info" | "dev" | "agency" | "clip" | "music" | "shelf" | "more";
 type Stats = { cpu: number; mem: number; disk_free_gb: number; battery_pct: number | null; battery_state: string };
-type Layout = { notch_w: number; notch_h: number; peek_w: number };
+type Layout = { notch_w: number; notch_h: number; peek_w: number; ask_w: number };
 type Project = { name: string; path: string };
 type Session = { pid: number; name: string; folder: string; status: string; kind: string };
 type Usage = { five_hour: number | null; seven_day: number | null; five_hour_resets_at: number | null; seven_day_resets_at: number | null; age_secs: number };
 type Clip = { id: number; preview: string; chars: number };
 type NowPlaying = { app: string; playing: boolean; title: string; artist: string; art_url: string; position: number; duration: number };
 type ShelfItem = { name: string; path: string; is_dir: boolean };
-type Switches = { login: boolean; shell_ping: boolean; usage: boolean; song: boolean };
+type Switches = { login: boolean; shell_ping: boolean; usage: boolean; song: boolean; mic: boolean; shipyard: boolean };
 type NextEvent = { access: "ok" | "ask" | "denied"; title: string | null; start: number | null; has_link: boolean };
 type TabPrefs = { order: Tab[]; hidden: Tab[] };
 type Layout2 = Layout & { wing: number };
@@ -92,7 +92,7 @@ const sample = {
     { name: "island-rs", path: "/sample/island-rs", is_dir: true },
     { name: "a-very-long-file-name-that-needs-cutting.png", path: "/sample/long.png", is_dir: false },
   ] as ShelfItem[],
-  switches: { login: false, shell_ping: true, usage: true, song: false } as Switches,
+  switches: { login: false, shell_ping: true, usage: true, song: false, mic: true, shipyard: true } as Switches,
   event: { access: "ok", title: "Sample planning call", start: Date.now() / 1000 + 2400, has_link: true } as NextEvent,
   ports: {
     lights: [{ name: "Local model", port: 8080, up: true }, { name: "Search", port: 8888, up: false }],
@@ -170,8 +170,10 @@ export default function App() {
   }, [tourStep, tourAuto, open, endTour]);
   const islandRef = useRef<HTMLDivElement>(null);
   const [stats, setStats] = useState<Stats | null>(inTauri ? null : sample.stats);
-  const [layout, setLayout] = useState<Layout2>({ notch_w: 190, notch_h: 32, peek_w: 300, wing: 64 });
+  const [layout, setLayout] = useState<Layout2>({ notch_w: 190, notch_h: 32, peek_w: 300, ask_w: 400, wing: 64 });
   const [peek, setPeek] = useState<[string, number | null] | null>(null);
+  // A line with a button: id, text, button.
+  const [ask, setAsk] = useState<[number, string, string] | null>(null);
   const [attention, setAttention] = useState(false);
   // A browser download in progress: shown as a thin line under the closed notch.
   const [download, setDownload] = useState<{ name: string; fraction: number; count: number } | null>(null);
@@ -195,6 +197,7 @@ export default function App() {
       listen<boolean>("island-expanded", (e) => setOpen(e.payload)),
       listen<Stats>("island-stats", (e) => setStats(e.payload)),
       listen<[string, number | null] | null>("island-peek", (e) => setPeek(e.payload)),
+      listen<[number, string, string] | null>("island-ask", (e) => setAsk(e.payload)),
       listen<boolean>("island-attention", (e) => setAttention(e.payload)),
       listen<{ name: string; fraction: number; count: number } | null>("island-download", (e) => setDownload(e.payload)),
       listen<boolean>("island-held", (e) => setHeld(e.payload)),
@@ -323,7 +326,7 @@ export default function App() {
         </>
       )}
       {/* One line under the notch while the panel is closed. */}
-      <div className="peek" data-show={!open && !!peek} style={{ width: layout.peek_w - 28 }} aria-live="polite">
+      <div className="peek" data-show={!open && !!peek && !ask} style={{ width: layout.peek_w - 28 }} aria-live="polite">
         <span className="min-w-0 truncate">{peek?.[0]}</span>
         {peek?.[1] != null && (
           <span className="h-1 w-24 shrink-0 overflow-hidden rounded-full bg-white/20" aria-hidden="true">
@@ -331,14 +334,18 @@ export default function App() {
           </span>
         )}
       </div>
-      <span className="download" data-show={!!download && !open && !peek} data-known={!!download && download.fraction >= 0} style={{ width: Math.min(layout.notch_w * 0.6, 120) }} aria-hidden="true">
+      <div className="ask" data-show={!open && !!ask} inert={open || !ask} style={{ width: layout.ask_w - 24 }} aria-live="polite">
+        <span className="min-w-0 flex-1 truncate" title={ask?.[1]}>{ask?.[1]}</span>
+        {ask && <Pill key={ask[0]} onClick={() => invoke("answer_ask", { id: ask[0] })}>{ask[2]}</Pill>}
+      </div>
+      <span className="download" data-show={!!download && !open && !peek && !ask} data-known={!!download && download.fraction >= 0} style={{ width: Math.min(layout.notch_w * 0.6, 120) }} aria-hidden="true">
         <span style={{ transform: `scaleX(${download && download.fraction >= 0 ? download.fraction : 1})` }} />
       </span>
-      <span className="attention" data-show={attention && !open && !peek} style={{ width: Math.min(layout.notch_w * 0.3, 56) }} aria-hidden="true" />
+      <span className="attention" data-show={attention && !open && !peek && !ask} style={{ width: Math.min(layout.notch_w * 0.3, 56) }} aria-hidden="true" />
 
-      <span className="wing" data-show={wings[0] && !open && !peek && wingLeft != null} style={{ width: layout.wing, left: `calc(50% - ${layout.notch_w / 2 + layout.wing}px)`, height: top }}>{wingLeft != null ? mmss(wingLeft) : ""}</span>
+      <span className="wing" data-show={wings[0] && !open && !peek && !ask && wingLeft != null} style={{ width: layout.wing, left: `calc(50% - ${layout.notch_w / 2 + layout.wing}px)`, height: top }}>{wingLeft != null ? mmss(wingLeft) : ""}</span>
 
-      <span className="wing" data-show={wings[1] && !open && !peek} style={{ width: layout.wing, left: `calc(50% + ${layout.notch_w / 2}px)`, height: top }} aria-hidden="true">
+      <span className="wing" data-show={wings[1] && !open && !peek && !ask} style={{ width: layout.wing, left: `calc(50% + ${layout.notch_w / 2}px)`, height: top }} aria-hidden="true">
         <span className="bars"><i /><i /><i /><i /></span>
       </span>
 
@@ -984,7 +991,7 @@ function More({ onPrompt, onTour, tabPrefs, setTabPrefs }: { onPrompt: (text: st
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [awake, setAwake] = useState(false);
-  const [sw, setSw] = useState<Switches>({ login: false, shell_ping: false, usage: false, song: false });
+  const [sw, setSw] = useState<Switches>({ login: false, shell_ping: false, usage: false, song: false, mic: true, shipyard: true });
   const [note, setNote] = useState("");
 
   useEffect(() => {
@@ -1105,6 +1112,8 @@ function More({ onPrompt, onTour, tabPrefs, setTabPrefs }: { onPrompt: (text: st
         <Switch {...row} checked={sw.shell_ping} label="Command pings" onChange={(on) => flip("shell_ping", on, "Added one line to your .zshrc. Open a new terminal window to start.")} />
         <Switch {...row} checked={sw.usage} label="Claude usage" onChange={(on) => flip("usage", on, "Added a status line to Claude Code. Limits appear after its next reply.")} />
         <Switch {...row} checked={sw.song} label="Song by the notch" onChange={(on) => flip("song", on, "macOS may ask to let Island control your music app.")} />
+        <Switch {...row} checked={sw.mic} label="Offer the Mac's mic" onChange={(on) => flip("mic", on, "When headphones take over the mic, a line under the notch offers the Mac's own.")} />
+        <Switch {...row} checked={sw.shipyard} label="Shipyard offers" onChange={(on) => flip("shipyard", on, "New downloads show Shipyard's suggestion under the notch, with a button to file them.")} />
       </div>
       <p className="min-h-4 truncate text-[11px] text-neutral-200" aria-live="polite" title={note}>{note}</p>
     </div>

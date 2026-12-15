@@ -19,6 +19,9 @@ body { text-shadow: 0 1px 2px rgb(0 0 0 / 0.35); font-family: -apple-system, "SF
 /* One line under the notch while the panel is closed, and the small "needs you" mark. */
 .peek { position: absolute; top: var(--notch-h, 32px); height: 30px; margin: 0; display: flex; align-items: center; justify-content: center; gap: 10px; padding-bottom: 2px; font-size: 12px; font-weight: 500; white-space: nowrap; opacity: 0; transition: opacity 120ms; pointer-events: none; }
 .peek[data-show="true"] { opacity: 1; transition: opacity 260ms 160ms; }
+/* The same line with a button. Only its button takes clicks. */
+.ask { position: absolute; top: var(--notch-h, 32px); height: 38px; margin: 0; display: flex; align-items: center; gap: 10px; padding: 0 2px 4px 6px; font-size: 12px; font-weight: 500; opacity: 0; transition: opacity 120ms; pointer-events: none; }
+.ask[data-show="true"] { opacity: 1; transition: opacity 260ms 160ms; pointer-events: auto; }
 .attention { position: absolute; top: calc(var(--notch-h, 32px) + 4px); height: 3px; border-radius: 2px; background: #fff; box-shadow: 0 0 8px rgb(255 255 255 / 0.7); opacity: 0; pointer-events: none; }
 .attention[data-show="true"] { animation: attention-pulse 2.2s ease-in-out infinite; }
 /* Browser download progress: a hairline under the closed notch. It fills as the file
