@@ -7,7 +7,7 @@ Built with Rust and [Tauri](https://tauri.app), with a React panel drawn over Ap
 ## What it does
 
 - **Info:** clock, battery, CPU, memory and free disk, the next calendar event with a Join button, and a timer. Click the CPU tile to see the busiest apps, the memory tile to see what is using memory, and the disk tile to see which folders take up the most space.
-- **Dev:** pick a project folder, then open Terminal or Claude Code in it. Shows running Claude Code sessions and usage limits, listening ports, git status and the latest CI run.
+- **Dev:** pick a project folder, then open Terminal or Claude Code in it. Control-Option-L starts Claude Code in that folder from anywhere, without opening the panel. Shows running Claude Code sessions and usage limits, listening ports, git status and the latest CI run.
 - **Clip:** the last 30 things you copied. History stays in memory, and anything a password manager marks as hidden is skipped.
 - **Music:** controls for Spotify or Music, and a picker for which speakers or headphones play.
 - **Shelf:** drag files to the notch to hold them, then drag them out anywhere.

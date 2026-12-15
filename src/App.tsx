@@ -184,6 +184,8 @@ export default function App() {
     const readLayout = () => invoke<Layout2>("layout").then(setLayout);
     readLayout();
     invoke<boolean>("is_expanded").then(setOpen);
+    // The Claude shortcut works before the Dev tab has ever been opened.
+    invoke("set_project", { dir: localStorage.getItem("island.dir") || null });
     const off = [
       listen<boolean>("island-expanded", (e) => setOpen(e.payload)),
       listen<Stats>("island-stats", (e) => setStats(e.payload)),

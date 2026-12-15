@@ -588,13 +588,28 @@ pub fn run() {
             app.manage(calendar::JoinLink(Mutex::new(None)));
 
             // Control-Option-Space opens the panel and keeps it open for the keyboard;
-            // pressing it again (or Escape) lets it close.
+            // pressing it again (or Escape) lets it close. Control-Option-L starts Claude
+            // Code in the folder picked in the Dev tab (home when none is picked).
             {
                 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
                 let signals = signals.clone();
+                let claude_key = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyL);
                 let plugin = tauri_plugin_global_shortcut::Builder::new()
-                    .with_handler(move |app, _shortcut, event| {
+                    .with_handler(move |app, shortcut, event| {
                         if event.state() != ShortcutState::Pressed {
+                            return;
+                        }
+                        if shortcut == &claude_key {
+                            let dir = app.state::<dev::ProjectDir>().0.lock().unwrap().clone();
+                            let signals = signals.clone();
+                            // Off the event thread: opening Terminal waits on `open`.
+                            std::thread::spawn(move || {
+                                let name = dir.as_ref().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned());
+                                match actions::launch_claude(dir.map(|d| d.to_string_lossy().into_owned())) {
+                                    Ok(()) => signals.peek(format!("Claude · {}", name.as_deref().unwrap_or("Home"))),
+                                    Err(e) => signals.peek(e),
+                                }
+                            });
                             return;
                         }
                         // The shortcut also lets go of a panel held open by a deep press.
@@ -609,6 +624,7 @@ pub fn run() {
                     .build();
                 if app.handle().plugin(plugin).is_ok() {
                     let _ = app.global_shortcut().register(Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space));
+                    let _ = app.global_shortcut().register(claude_key);
                 }
             }
             features::start(app.handle().clone(), signals.clone());
