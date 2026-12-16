@@ -365,10 +365,12 @@ pub struct PrefsData {
     mic: bool,
     /// Show Shipyard's offer for a new download.
     shipyard: bool,
+    /// Show Claude's sessions as workers on the Dock.
+    boardwalk: bool,
 }
 impl Default for PrefsData {
     fn default() -> Self {
-        PrefsData { song: false, mic: true, shipyard: true }
+        PrefsData { song: false, mic: true, shipyard: true, boardwalk: false }
     }
 }
 pub struct Prefs(pub Mutex<PrefsData>);
@@ -385,11 +387,12 @@ pub struct Switches {
     song: bool,
     mic: bool,
     shipyard: bool,
+    boardwalk: bool,
 }
 
 fn read_switches(prefs: &Prefs) -> Switches {
     let p = *prefs.0.lock().unwrap();
-    Switches { login: login_plist().exists(), shell_ping: shell_ping_on(), usage: usage_on(), song: p.song, mic: p.mic, shipyard: p.shipyard }
+    Switches { login: login_plist().exists(), shell_ping: shell_ping_on(), usage: usage_on(), song: p.song, mic: p.mic, shipyard: p.shipyard, boardwalk: p.boardwalk }
 }
 
 #[tauri::command(async)]
@@ -490,19 +493,24 @@ fn set_usage(on: bool) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
-pub fn set_switch(name: String, on: bool, prefs: tauri::State<'_, Prefs>, signals: tauri::State<'_, Arc<Signals>>) -> Result<Switches, String> {
+pub fn set_switch(app: tauri::AppHandle, name: String, on: bool, prefs: tauri::State<'_, Prefs>, signals: tauri::State<'_, Arc<Signals>>) -> Result<Switches, String> {
     match name.as_str() {
-        "song" | "mic" | "shipyard" => {
+        "song" | "mic" | "shipyard" | "boardwalk" => {
             let mut p = prefs.0.lock().unwrap();
             *match name.as_str() {
                 "song" => &mut p.song,
                 "mic" => &mut p.mic,
+                "boardwalk" => &mut p.boardwalk,
                 _ => &mut p.shipyard,
             } = on;
             if !p.song {
                 signals.set_music(false);
             }
             std::fs::write(prefs_file(), serde_json::to_vec(&*p).unwrap_or_default()).map_err(|e| e.to_string())?;
+            drop(p);
+            if name == "boardwalk" {
+                app.run_on_main_thread(move || boardwalk::set(on)).map_err(|e| e.to_string())?;
+            }
         }
         "login" => set_login(on)?,
         "shell_ping" => set_shell_ping(on)?,
@@ -557,6 +565,9 @@ pub fn start(app: tauri::AppHandle, signals: Arc<Signals>) {
     app.manage(Timer(Mutex::new(None)));
     let saved: PrefsData = std::fs::read(prefs_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     app.manage(Prefs(Mutex::new(saved)));
+    if saved.boardwalk {
+        let _ = app.run_on_main_thread(|| boardwalk::set(true));
+    }
     {
         let on = |app: &tauri::AppHandle, read: fn(&PrefsData) -> bool| {
             let app = app.clone();

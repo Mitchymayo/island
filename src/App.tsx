@@ -16,7 +16,7 @@ type Usage = { five_hour: number | null; seven_day: number | null; five_hour_res
 type Clip = { id: number; preview: string; chars: number };
 type NowPlaying = { app: string; playing: boolean; title: string; artist: string; art_url: string; position: number; duration: number };
 type ShelfItem = { name: string; path: string; is_dir: boolean };
-type Switches = { login: boolean; shell_ping: boolean; usage: boolean; song: boolean; mic: boolean; shipyard: boolean };
+export type Switches = { login: boolean; shell_ping: boolean; usage: boolean; song: boolean; mic: boolean; shipyard: boolean; boardwalk: boolean };
 type NextEvent = { access: "ok" | "ask" | "denied"; title: string | null; start: number | null; has_link: boolean };
 type TabPrefs = { order: Tab[]; hidden: Tab[] };
 type Layout2 = Layout & { wing: number };
@@ -92,7 +92,7 @@ const sample = {
     { name: "island-rs", path: "/sample/island-rs", is_dir: true },
     { name: "a-very-long-file-name-that-needs-cutting.png", path: "/sample/long.png", is_dir: false },
   ] as ShelfItem[],
-  switches: { login: false, shell_ping: true, usage: true, song: false, mic: true, shipyard: true } as Switches,
+  switches: { login: false, shell_ping: true, usage: true, song: false, mic: true, shipyard: true, boardwalk: false } as Switches,
   event: { access: "ok", title: "Sample planning call", start: Date.now() / 1000 + 2400, has_link: true } as NextEvent,
   ports: {
     lights: [{ name: "Local model", port: 8080, up: true }, { name: "Search", port: 8888, up: false }],
@@ -991,7 +991,7 @@ function More({ onPrompt, onTour, tabPrefs, setTabPrefs }: { onPrompt: (text: st
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [awake, setAwake] = useState(false);
-  const [sw, setSw] = useState<Switches>({ login: false, shell_ping: false, usage: false, song: false, mic: true, shipyard: true });
+  const [sw, setSw] = useState<Switches>({ login: false, shell_ping: false, usage: false, song: false, mic: true, shipyard: true, boardwalk: false });
   const [note, setNote] = useState("");
 
   useEffect(() => {

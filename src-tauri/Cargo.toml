@@ -20,6 +20,7 @@ tauri-plugin-global-shortcut = "2"
 sysinfo = { version = "0.33", default-features = false, features = ["system", "disk"] }
 objc2 = "0.6"
 block2 = "0.6"
+boardwalk = { path = "../boardwalk" }
 objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString"] }
 
 [profile.release]

@@ -4,7 +4,8 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { GlassButton } from "@/components/liquid-glass";
-import { call, Pill, Seg, useGrow, useWhile } from "../App";
+import { Switch } from "@/components/liquid-glass/controls/Switch";
+import { call, Pill, Seg, useGrow, useWhile, type Switches } from "../App";
 import { PixelWorker, type State } from "./Worker";
 import "./agency.css";
 
@@ -51,6 +52,8 @@ export function AgencyTab({ open, grow }: { open: boolean; grow: (px: number) =>
   const [note, setNote] = useState("");
   const [untrusted, setUntrusted] = useState(false);
   const [last, setLast] = useState("");
+  const [dock, setDock] = useState(false);
+  const [clearing, setClearing] = useState(false);
 
   const reading = useRef(false);
   const refresh = useCallback(async () => {
@@ -73,6 +76,13 @@ export function AgencyTab({ open, grow }: { open: boolean; grow: (px: number) =>
       setDir((d) => (all.some((p) => p.path === d) ? d : (all[0]?.path ?? "")));
     }, (e) => setNote(String(e)));
   }, [open]);
+  useEffect(() => {
+    if (open) call<Pick<Switches, "boardwalk">>("switches", undefined, { boardwalk: dock }).then((s) => setDock(s.boardwalk), (e) => setNote(String(e)));
+  }, [open]);
+  const flipDock = (on: boolean) => {
+    setDock(on);
+    call("set_switch", { name: "boardwalk", on }, null).catch((e) => { setDock(!on); setNote(String(e)); });
+  };
   useEffect(() => localStorage.setItem("agency.prompt", prompt), [prompt]);
   useEffect(() => localStorage.setItem("agency.mode", mode), [mode]);
   useEffect(() => localStorage.setItem("agency.count", String(count)), [count]);
@@ -129,6 +139,20 @@ export function AgencyTab({ open, grow }: { open: boolean; grow: (px: number) =>
     setDoing("");
   };
 
+  // Claude keeps a stopped session on its list until it is cleared. The conversation stays.
+  const stopped = workers?.filter((w) => w.state === "stopped" && w.id) ?? [];
+  const clearStopped = async () => {
+    if (clearing) return;
+    setClearing(true);
+    setNote("");
+    const refused: string[] = [];
+    // One at a time, and one that Claude refuses does not hold up the rest.
+    for (const w of stopped) await call("agency_clear", { id: w.id }, null).catch((e) => refused.push(String(e)));
+    await refresh();
+    if (refused.length) setNote(`${refused.length} of ${stopped.length} could not be cleared: ${refused[0]}`);
+    setClearing(false);
+  };
+
   const hint = doing === "rewrite" ? "Rewriting, about 20 seconds. You can close the panel."
     : note ? note
     : blank ? "It left a blank for you. Fill in or delete the part that starts with [FILL IN."
@@ -149,9 +173,12 @@ export function AgencyTab({ open, grow }: { open: boolean; grow: (px: number) =>
 
         <div className="flex items-center justify-between">
           <Seg label="Kind of job" value={mode} onChange={pickMode} options={[{ value: "research", label: "Research" }, { value: "work", label: "Work" }]} />
-          {rewritten
-            ? <Seg label="Which prompt to send" value={show} onChange={setShow} options={[{ value: "mine", label: "Mine" }, { value: "new", label: "Rewritten" }]} />
-            : last && !prompt && <Pill onClick={() => setPrompt(last)}>Use the last prompt</Pill>}
+          <div className="flex items-center gap-2">
+            {!!stopped.length && <Pill onClick={() => void clearStopped()}>{clearing ? "Clearing…" : `Clear stopped (${stopped.length})`}</Pill>}
+            {rewritten
+              ? <Seg label="Which prompt to send" value={show} onChange={setShow} options={[{ value: "mine", label: "Mine" }, { value: "new", label: "Rewritten" }]} />
+              : last && !prompt && <Pill onClick={() => setPrompt(last)}>Use the last prompt</Pill>}
+          </div>
         </div>
 
         <textarea
@@ -184,6 +211,7 @@ export function AgencyTab({ open, grow }: { open: boolean; grow: (px: number) =>
             <Pill onClick={() => void call("launch_claude", { dir }).catch((e) => setNote(String(e)))}>Open Claude</Pill>
           </div>
         ) : <p className="min-h-4 px-1 text-[11px] break-words text-neutral-200 select-text" aria-live="polite">{hint}</p>}
+        <div className="relative overflow-clip px-1 py-0.5"><Switch size="sm" theme="dark" color="#8e8e93" checked={dock} label="Boardwalk: show sessions on the Dock" onChange={flipDock} /></div>
       </div>
     </div>
   );
