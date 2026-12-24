@@ -2,25 +2,39 @@
 //! click-through, hover detection) and the system stats; the web side draws the panel.
 
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use sysinfo::{Disks, System};
+use sysinfo::System;
 use tauri::{Emitter, Manager};
 
 mod actions;
+mod answers;
 mod ask;
 mod calendar;
 mod dev;
 mod downloads;
+mod everyday;
 mod extras;
 mod features;
 mod filing;
+mod links;
+mod media;
 mod mic;
+mod native;
 mod storage;
 mod agency;
+
+/// What stands beside the closed notch. Several can be on at once.
+pub mod side {
+    pub const TIMER: u8 = 1;
+    pub const CALL: u8 = 2;
+    pub const AWAKE: u8 = 4;
+    pub const AGENT: u8 = 8;
+    pub const FACE: u8 = 16;
+}
 
 /// Short messages and the "needs you" mark that other threads ask the notch to show.
 pub struct Signals {
@@ -37,8 +51,15 @@ pub struct Signals {
     pub downloading: AtomicBool,
     /// Held open by the keyboard shortcut, a focused text field or the prompter.
     pinned: AtomicBool,
-    /// Something to show beside the closed notch (a running timer).
-    wings: AtomicBool,
+    /// What to show beside the closed notch: the bits in `side`.
+    side: AtomicU8,
+    /// The words being sung. Any other line goes first.
+    lyric: Mutex<Option<String>>,
+    /// Choices about how the notch behaves.
+    hide_full: AtomicBool,
+    click_only: AtomicBool,
+    /// How long the panel stays after the pointer leaves, in milliseconds.
+    close_ms: std::sync::atomic::AtomicU32,
     /// Held open by a deep press (Force Touch) on the top of the panel.
     held: AtomicBool,
 }
@@ -54,8 +75,22 @@ impl Signals {
     pub fn set_pinned(&self, on: bool) {
         self.pinned.store(on, Ordering::Relaxed);
     }
-    pub fn set_wings(&self, on: bool) {
-        self.wings.store(on, Ordering::Relaxed);
+    pub fn set_side(&self, bit: u8, on: bool) {
+        if on { self.side.fetch_or(bit, Ordering::Relaxed) } else { self.side.fetch_and(!bit, Ordering::Relaxed) };
+    }
+    pub fn set_lyric(&self, text: Option<String>) {
+        *self.lyric.lock().unwrap() = text;
+    }
+    pub fn set_feel(&self, hide_full: bool, click_only: bool) {
+        self.hide_full.store(hide_full, Ordering::Relaxed);
+        self.click_only.store(click_only, Ordering::Relaxed);
+    }
+    /// The same line with a small bar beside it.
+    pub fn peek_bar(&self, text: impl Into<String>, level: f32) {
+        *self.peek.lock().unwrap() = Some((text.into(), Some(level.clamp(0.0, 1.0)), Instant::now() + Duration::from_millis(4500)));
+    }
+    pub fn peek_for(&self, text: impl Into<String>, ms: u64) {
+        *self.peek.lock().unwrap() = Some((text.into(), None, Instant::now() + Duration::from_millis(ms)));
     }
     /// Shows one line under the notch for a few seconds.
     pub fn peek(&self, text: impl Into<String>) {
@@ -104,6 +139,12 @@ fn set_pinned(on: bool, signals: tauri::State<'_, Arc<Signals>>) {
     signals.set_pinned(on);
 }
 
+/// How long the panel stays open after the pointer leaves it.
+#[tauri::command]
+fn set_close_delay(ms: u32, signals: tauri::State<'_, Arc<Signals>>) {
+    signals.close_ms.store(ms.clamp(100, 5000), Ordering::Relaxed);
+}
+
 /// A deep press on the top of the panel holds it open; another one lets it go.
 #[tauri::command]
 fn set_held(on: bool, signals: tauri::State<'_, Arc<Signals>>) {
@@ -144,7 +185,9 @@ const REST_SPEED: f64 = 90.0;
 /// Coming back onto the panel this soon after it started closing reopens it at once.
 const REENTRY: Duration = Duration::from_millis(280);
 /// The pointer must be away this long before the panel closes.
-const CLOSE_DELAY: Duration = Duration::from_millis(300);
+const CLOSE_DELAY_MS: u32 = 300;
+/// Option-clicking the notch makes Island step aside for this long.
+const ASIDE: Duration = Duration::from_secs(60);
 /// Extra room around the notch that counts as "on the notch", and around the open panel
 /// that still counts as "on the panel".
 const TRIGGER_PAD: f64 = 5.0;
@@ -231,6 +274,28 @@ mod screen {
             }
             count != *baseline
         })
+    }
+
+    /// True while the Option key is held.
+    pub fn option_held() -> bool {
+        let Some(cls) = AnyClass::get(c"NSEvent") else { return false };
+        let flags: usize = unsafe { msg_send![cls, modifierFlags] };
+        flags & (1 << 19) != 0
+    }
+
+    /// True while an app fills the notched screen: macOS takes the menu bar away then.
+    pub unsafe fn full(g: &Geom) -> bool {
+        unsafe {
+            let Some(cls) = AnyClass::get(c"NSScreen") else { return false };
+            let screens: *mut AnyObject = msg_send![cls, screens];
+            let n: usize = msg_send![screens, count];
+            (0..n).any(|i| {
+                let s: *mut AnyObject = msg_send![screens, objectAtIndex: i];
+                let (f, v): (NSRect, NSRect) = (msg_send![s, frame], msg_send![s, visibleFrame]);
+                let ours = (f.origin.x + f.size.width / 2.0 - g.cx).abs() < 1.0;
+                ours && (f.origin.y + f.size.height) - (v.origin.y + v.size.height) < 2.0
+            })
+        }
     }
 
     /// True while the main mouse button is held.
@@ -468,6 +533,9 @@ mod glass {
 struct Stats {
     cpu: f32,
     mem: f32,
+    /// Bytes a second.
+    down: f64,
+    up: f64,
     disk_free_gb: f64,
     battery_pct: Option<u8>,
     /// "charging", "charged", "plugged" or "battery".
@@ -536,7 +604,6 @@ pub fn run() {
             extras::grab_text,
             extras::quick_note,
             extras::speed_test,
-            features::clip_text,
             calendar::next_event,
             calendar::calendar_ask,
             calendar::join_event,
@@ -547,11 +614,6 @@ pub fn run() {
             features::shelf_clear,
             features::reveal,
             features::is_dir,
-            features::clip_list,
-            features::clip_copy,
-            features::clip_clear,
-            features::media_state,
-            features::media_cmd,
             features::timer_start,
             features::timer_cancel,
             features::timer_remaining,
@@ -573,7 +635,28 @@ pub fn run() {
             actions::screenshot,
             actions::set_keep_awake,
             actions::keep_awake_on,
-            ask::answer_ask
+            ask::answer_ask,
+            set_close_delay,
+            native::native,
+            native::call_open,
+            media::media_state,
+            media::media_cmd,
+            media::media_open,
+            media::lyrics,
+            everyday::batteries,
+            everyday::find_city,
+            everyday::weather,
+            everyday::notes_read,
+            everyday::notes_write,
+            everyday::convert_targets,
+            features::shelf_paste,
+            features::shelf_airdrop,
+            features::shelf_convert,
+            calendar::day_events,
+            calendar::join_link,
+            answers::cards,
+            answers::agent_edits,
+            answers::answer_card
         ])
         .plugin(tauri_plugin_dragout::init())
         .manage(KeepAwake(Mutex::new(None)))
@@ -609,7 +692,11 @@ pub fn run() {
                 asks: Mutex::new(ask::Asks::default()),
                 attention: AtomicBool::new(false),
                 pinned: AtomicBool::new(false),
-                wings: AtomicBool::new(false),
+                side: AtomicU8::new(0),
+                lyric: Mutex::new(None),
+                hide_full: AtomicBool::new(false),
+                click_only: AtomicBool::new(false),
+                close_ms: std::sync::atomic::AtomicU32::new(CLOSE_DELAY_MS),
                 held: AtomicBool::new(false),
                 downloading: AtomicBool::new(false),
                 music: AtomicBool::new(false),
@@ -630,9 +717,14 @@ pub fn run() {
                 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
                 let signals = signals.clone();
                 let claude_key = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyL);
+                let grid_key = Shortcut::new(Some(Modifiers::SHIFT | Modifiers::SUPER), Code::Space);
                 let plugin = tauri_plugin_global_shortcut::Builder::new()
                     .with_handler(move |app, shortcut, event| {
                         if event.state() != ShortcutState::Pressed {
+                            return;
+                        }
+                        if shortcut == &grid_key {
+                            std::thread::spawn(|| native::run("grid.toggle", serde_json::json!({})));
                             return;
                         }
                         if shortcut == &claude_key {
@@ -690,7 +782,10 @@ pub fn run() {
                     let mut last_pointer = (screen::pointer(), Instant::now());
                     let mut rest_since: Option<Instant> = None;
                     let mut closed_at: Option<Instant> = None;
-                    let (mut shape, mut peek_text, mut attention, mut wings) = (0u8, None::<(String, Option<f32>)>, false, (false, false));
+                    let (mut shape, mut peek_text, mut attention, mut wings) = (0u8, None::<(String, Option<f32>)>, false, (0u8, false));
+                    let mut aside: Option<Instant> = None;
+                    let full = Arc::new(AtomicBool::new(false));
+                    let mut eyes = ((0i32, 0i32), Instant::now());
                     // The line with a button, and whether the window takes clicks for it right now.
                     let (mut asking, mut catching) = (None::<(u64, String, &'static str)>, false);
                     let mut drag_baseline = 0isize;
@@ -701,7 +796,9 @@ pub fn run() {
                             last_geom_check = Instant::now();
                             let geom = geom.clone();
                             let app2 = app.clone();
+                            let (full, check) = (full.clone(), signals.hide_full.load(Ordering::Relaxed));
                             on_main(Box::new(move || unsafe {
+                                full.store(check && screen::full(&geom.lock().unwrap()), Ordering::Relaxed);
                                 if let Some(now) = screen::geom() {
                                     let mut g = geom.lock().unwrap();
                                     if *g != now {
@@ -718,8 +815,17 @@ pub fn run() {
                         let dx = (px - g.cx).abs();
                         let down = g.top - py;
                         let near = down < 80.0 && dx < PANEL_W;
+                        if aside.is_some_and(|t| t.elapsed() > ASIDE) {
+                            aside = None;
+                        }
+                        let away = aside.is_some() || full.load(Ordering::Relaxed);
                         // The top of the screen stops the pointer, so anything at or past the edge counts.
-                        let on_notch = force || (dx <= g.notch_w / 2.0 + TRIGGER_PAD && (-4.0..=g.notch_h + 2.0).contains(&down));
+                        let on_notch = !away && (force || (dx <= g.notch_w / 2.0 + TRIGGER_PAD && (-4.0..=g.notch_h + 2.0).contains(&down)));
+                        // Option-click: Island gets out of the way, so what it covers can be clicked.
+                        if on_notch && !force && screen::pressed() && screen::option_held() {
+                            aside = Some(Instant::now());
+                            continue;
+                        }
                         // How fast the pointer is moving, to tell resting from passing through.
                         let secs = last_pointer.1.elapsed().as_secs_f64().max(0.001);
                         let speed = ((px - last_pointer.0.0).powi(2) + (py - last_pointer.0.1).powi(2)).sqrt() / secs;
@@ -757,7 +863,7 @@ pub fn run() {
                                 let since = *inside_since.get_or_insert_with(Instant::now);
                                 // A click on the notch opens at once; resting on it opens after the dwell.
                                 let clicked = on_notch && !drag && screen::pressed();
-                                if force || pinned || clicked || drag_on_notch || came_back || rested || since.elapsed() >= OPEN_DWELL {
+                                if force || pinned || clicked || drag_on_notch || came_back || (!signals.click_only.load(Ordering::Relaxed) && (rested || since.elapsed() >= OPEN_DWELL)) {
                                     open = true;
                                     expanded.store(true, Ordering::Relaxed);
                                     outside_since = None;
@@ -772,7 +878,7 @@ pub fn run() {
                             }
                         } else if on_panel {
                             outside_since = None;
-                        } else if outside_since.get_or_insert_with(Instant::now).elapsed() >= CLOSE_DELAY {
+                        } else if outside_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(u64::from(signals.close_ms.load(Ordering::Relaxed))) {
                             open = false;
                             closed_at = Some(Instant::now());
                             expanded.store(false, Ordering::Relaxed);
@@ -810,7 +916,7 @@ pub fn run() {
                             if p.as_ref().is_some_and(|(_, _, until)| *until <= Instant::now()) {
                                 *p = None;
                             }
-                            p.as_ref().map(|(t, l, _)| (t.clone(), *l))
+                            p.as_ref().map(|(t, l, _)| (t.clone(), *l)).or_else(|| signals.lyric.lock().unwrap().clone().filter(|_| !away).map(|t| (t, None)))
                         };
                         if peek_now != peek_text {
                             peek_text = peek_now;
@@ -823,12 +929,20 @@ pub fn run() {
                         }
 
                         // The window is on screen only while there is something to show.
-                        let wings_now = (signals.wings.load(Ordering::Relaxed), signals.music.load(Ordering::Relaxed));
+                        let wings_now = if away { (0, false) } else { (signals.side.load(Ordering::Relaxed), signals.music.load(Ordering::Relaxed)) };
                         if wings_now != wings {
                             wings = wings_now;
                             let _ = app.emit("island-wings", wings);
                         }
-                        let needed = open || on_notch || asking.is_some() || peek_text.is_some() || attention || wings.0 || wings.1 || signals.downloading.load(Ordering::Relaxed);
+                        // The face's eyes follow the pointer, a few times a second and only when it moved.
+                        if wings.0 & side::FACE != 0 && !open && eyes.1.elapsed() > Duration::from_millis(90) {
+                            let look = (((px - g.cx) / 24.0) as i32, (down / 24.0) as i32);
+                            if look != eyes.0 {
+                                eyes = (look, Instant::now());
+                                let _ = app.emit("island-pointer", (px - g.cx, down));
+                            }
+                        }
+                        let needed = open || on_notch || asking.is_some() || peek_text.is_some() || attention || wings.0 != 0 || wings.1 || signals.downloading.load(Ordering::Relaxed);
                         if needed {
                             last_needed = Instant::now();
                             if !shown {
@@ -845,7 +959,7 @@ pub fn run() {
                             }));
                         }
 
-                        let want = if open { 2 } else if asking.is_some() { 4 } else if peek_text.is_some() { 1 } else if wings.0 || wings.1 { 3 } else { 0 };
+                        let want = if open { 2 } else if asking.is_some() { 4 } else if peek_text.is_some() { 1 } else if wings.0 != 0 || wings.1 { 3 } else { 0 };
                         let extra_now = f64::from(signals.extra.load(Ordering::Relaxed));
                         if want != shape || (want == 2 && extra_now != extra) {
                             let size = |s: u8| match s { 2 => 4, 4 => 3, 1 => 2, 3 => 1, _ => 0 };
@@ -869,7 +983,7 @@ pub fn run() {
                 let app = app.handle().clone();
                 let expanded = expanded.clone();
                 thread::spawn(move || {
-                    let mut sys = System::new();
+                    let mut meter = everyday::Meter::new();
                     let mut slow_at: Option<Instant> = None;
                     let (mut free, mut batt) = (0.0f64, (None, "battery"));
                     loop {
@@ -877,22 +991,19 @@ pub fn run() {
                             thread::sleep(Duration::from_millis(300));
                             continue;
                         }
-                        sys.refresh_cpu_usage();
-                        sys.refresh_memory();
+                        let (cpu, mem, down, up) = meter.read();
                         if slow_at.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
                             slow_at = Some(Instant::now());
-                            free = Disks::new_with_refreshed_list()
-                                .iter()
-                                .find(|d| d.mount_point() == std::path::Path::new("/"))
-                                .map(|d| d.available_space() as f64 / 1e9)
-                                .unwrap_or(0.0);
+                            free = everyday::disk_free();
                             batt = battery();
                         }
                         let _ = app.emit(
                             "island-stats",
                             Stats {
-                                cpu: sys.global_cpu_usage(),
-                                mem: sys.used_memory() as f32 / sys.total_memory().max(1) as f32 * 100.0,
+                                cpu,
+                                mem,
+                                down,
+                                up,
                                 disk_free_gb: free,
                                 battery_pct: batt.0,
                                 battery_state: batt.1,
@@ -904,6 +1015,11 @@ pub fn run() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running island");
+        .build(tauri::generate_context!())
+        .expect("error while starting island")
+        .run(|app, event| {
+            if let tauri::RunEvent::Opened { urls } = event {
+                urls.iter().for_each(|u| links::open(app, u.as_str()));
+            }
+        });
 }

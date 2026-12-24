@@ -14,7 +14,7 @@ use objc2::ffi::{objc_release, objc_retain};
 use objc2::msg_send;
 use objc2::runtime::{AnyClass, AnyObject};
 use objc2_foundation::NSString;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 use crate::Signals;
 
@@ -128,6 +128,10 @@ pub fn start(app: tauri::AppHandle, signals: Arc<Signals>) {
             for (n, done) in ENDED.lock().unwrap().drain(..) {
                 if done {
                     signals.peek(format!("Downloaded {n}"));
+                    if app.state::<crate::features::Prefs>().0.lock().unwrap().to_shelf {
+                        let file = crate::actions::home().join("Downloads").join(&n);
+                        crate::features::put_on_shelf(&app, &[file.to_string_lossy().into_owned()]);
+                    }
                 }
             }
             // Small steps are not worth a message to the page.

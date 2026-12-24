@@ -24,6 +24,8 @@ const WORK: Duration = Duration::from_secs(20);
 pub enum Next {
     Ask(Ask),
     Say(String),
+    /// The line just goes: the click already did something visible.
+    Nothing,
 }
 type Run = Box<dyn FnOnce() -> Next + Send>;
 
@@ -112,6 +114,7 @@ pub fn answer_ask(id: u64, signals: tauri::State<'_, Arc<Signals>>) {
             signals.peek(text);
             signals.asks.lock().unwrap().finish(id, None);
         }
+        Next::Nothing => signals.asks.lock().unwrap().finish(id, None),
     });
 }
 

@@ -6,17 +6,24 @@ import { GlassButton, GlassTabs } from "@/components/liquid-glass";
 import { Switch } from "@/components/liquid-glass/controls/Switch";
 import { AgencyTab } from "./agency/Agency";
 import { draggable } from "./vendor/dragout.js";
+import { AnswerCard, ClipTab, Mirror, sampleCards, Sides, type Call, type Card } from "./panel/Extras";
+import { native, Slider } from "./panel/kit";
+import { Music } from "./panel/Player";
+import { Day, EditTiles, loadTiles, tileRows, Tiles, TimerRow, type TileName } from "./panel/Tiles";
 
 type Tab = "info" | "dev" | "agency" | "clip" | "music" | "shelf" | "more";
-type Stats = { cpu: number; mem: number; disk_free_gb: number; battery_pct: number | null; battery_state: string };
+type Stats = { cpu: number; mem: number; down: number; up: number; disk_free_gb: number; battery_pct: number | null; battery_state: string };
 type Layout = { notch_w: number; notch_h: number; peek_w: number; ask_w: number };
 type Project = { name: string; path: string };
-type Session = { pid: number; name: string; folder: string; status: string; kind: string };
+type Session = { pid: number; name: string; folder: string; status: string; kind: string; id?: string };
+type Activity = { file: string; added: number; removed: number };
 type Usage = { five_hour: number | null; seven_day: number | null; five_hour_resets_at: number | null; seven_day_resets_at: number | null; age_secs: number };
-type Clip = { id: number; preview: string; chars: number };
-type NowPlaying = { app: string; playing: boolean; title: string; artist: string; art_url: string; position: number; duration: number };
 type ShelfItem = { name: string; path: string; is_dir: boolean };
-export type Switches = { login: boolean; shell_ping: boolean; usage: boolean; song: boolean; mic: boolean; shipyard: boolean; boardwalk: boolean };
+const switchesOff = {
+  login: false, shell_ping: false, usage: false, answers: false, song: false, lyrics_line: false, mic: true, shipyard: true, boardwalk: false, power: true, calls: true, to_shelf: false,
+  notices: false, dictation: false, dictation_option: false, app_grid: true, menu_bar: false, face: false, hide_full: false, click_only: false,
+};
+export type Switches = typeof switchesOff;
 type NextEvent = { access: "ok" | "ask" | "denied"; title: string | null; start: number | null; has_link: boolean };
 type TabPrefs = { order: Tab[]; hidden: Tab[] };
 type Layout2 = Layout & { wing: number };
@@ -26,7 +33,6 @@ type TopApp = { pid: number; name: string; cpu: number; mem_mb: number };
 type Storage = { total_gb: number; free_gb: number; folders: { name: string; path: string; gb: number }[]; other_gb: number | null; done: number; todo: number };
 type Memory = { used_gb: number; total_gb: number; swap_gb: number; apps: { pid: number; name: string; mem_mb: number; count: number }[] };
 type Git = { branch: string; ahead: number; behind: number; changed: number; pr: string | null; run: { name: string; status: string; conclusion: string } | null };
-type Output = { id: number; name: string; current: boolean };
 
 const tabs: { value: Tab; label: string }[] = [
   { value: "info", label: "Info" },
@@ -43,14 +49,14 @@ const inTauri = "__TAURI_INTERNALS__" in window;
 /** The first-run walkthrough. Each step shows the real tab with a caption under it. */
 const tour: { tab: Tab; title: string; text: string }[] = [
   { tab: "info", title: "Welcome to Island", text: "Rest the pointer on the notch, or click it, to open this panel. Control-Option-Space opens it from the keyboard." },
-  { tab: "info", title: "Info", text: "Your Mac at a glance, the next calendar event and a timer. Click the CPU tile to see the busiest apps and quit one." },
+  { tab: "info", title: "Info", text: "Your Mac at a glance, the next event and a timer. Edit swaps the tiles: weather, network, batteries, Claude limits, music." },
   { tab: "dev", title: "Dev", text: "Pick a project, then open Terminal or Claude in it. See Claude sessions, listening ports and git status below." },
   { tab: "agency", title: "Agency", text: "Hand one prompt to up to 8 Claude sessions at once and watch each one work. The one waving needs you. Click it to open it." },
-  { tab: "clip", title: "Clip", text: "The last 30 things you copied. Click one to copy it again. Passwords from password managers are skipped." },
-  { tab: "music", title: "Music", text: "Control Spotify or Music, and choose which speakers or headphones the sound plays on." },
-  { tab: "shelf", title: "Shelf", text: "Drag files up to the notch to hold them here, then drag them out anywhere. Drop a folder on the right half to open Claude in it." },
-  { tab: "more", title: "More", text: "Tools: quick note, grab text from the screen, speed test, prompter. Settings holds the switches. Tabs hides or reorders tabs." },
-  { tab: "info", title: "Under the notch", text: "While closed, short lines appear under the notch: a finished timer, a waiting Claude session, an upcoming event." },
+  { tab: "clip", title: "Clip", text: "What you copied: text, links, colors, pictures and files. Click one to copy it again, or pin it. Notes is a page that saves itself." },
+  { tab: "music", title: "Music", text: "Whatever is playing, in any app or browser, with synced lyrics. Volume gives each app its own slider." },
+  { tab: "shelf", title: "Shelf", text: "Drag files up to the notch to hold them here, then drag them out anywhere. Convert or AirDrop them from here." },
+  { tab: "more", title: "More", text: "Tools: quick note, grab text, speed test, prompter, mirror. Settings holds the switches, and most new ones start off." },
+  { tab: "info", title: "Under the notch", text: "While closed, short lines appear under the notch: a finished timer, a waiting Claude session, an upcoming event. Option-click the notch to move Island aside for a minute." },
 ];
 
 function loadTabPrefs(): TabPrefs {
@@ -74,25 +80,19 @@ export function call<T>(cmd: string, args?: Record<string, unknown>, sample?: T)
 }
 
 const sample = {
-  stats: { cpu: 17, mem: 49, disk_free_gb: 599, battery_pct: 88, battery_state: "plugged" } as Stats,
+  stats: { cpu: 17, mem: 49, down: 2400000, up: 310000, disk_free_gb: 599, battery_pct: 88, battery_state: "plugged" } as Stats,
   projects: [{ name: "island-rs", path: "/sample/island-rs" }, { name: "another-project", path: "/sample/another" }] as Project[],
   sessions: [
     { pid: 1, name: "Fix the login form", folder: "island-rs", status: "busy", kind: "interactive" },
     { pid: 2, name: "Write the release notes", folder: "another-project", status: "waiting", kind: "background" },
   ] as Session[],
   usage: { five_hour: 42, seven_day: 17, five_hour_resets_at: null, seven_day_resets_at: null, age_secs: 20 } as Usage,
-  clips: [
-    { id: 0, preview: "npm run tauri build", chars: 19 },
-    { id: 1, preview: "The quick brown fox jumps over the lazy dog, twice, to make this line long enough to cut off.", chars: 93 },
-    { id: 2, preview: "https://example.com/some/page", chars: 29 },
-  ] as Clip[],
-  playing: { app: "Music", playing: true, title: "Sample Song Title", artist: "Sample Artist", art_url: "", position: 62, duration: 214 } as NowPlaying,
   shelf: [
     { name: "report.pdf", path: "/sample/report.pdf", is_dir: false },
     { name: "island-rs", path: "/sample/island-rs", is_dir: true },
     { name: "a-very-long-file-name-that-needs-cutting.png", path: "/sample/long.png", is_dir: false },
   ] as ShelfItem[],
-  switches: { login: false, shell_ping: true, usage: true, song: false, mic: true, shipyard: true, boardwalk: false } as Switches,
+  switches: { ...switchesOff, shell_ping: true, usage: true } as Switches,
   event: { access: "ok", title: "Sample planning call", start: Date.now() / 1000 + 2400, has_link: true } as NextEvent,
   ports: {
     lights: [{ name: "Local model", port: 8080, up: true }, { name: "Search", port: 8888, up: false }],
@@ -118,7 +118,6 @@ const sample = {
     ],
   } as Storage,
   git: { branch: "main", ahead: 1, behind: 0, changed: 3, pr: "#12 Add the settings page", run: { name: "CI", status: "completed", conclusion: "success" } } as Git,
-  outputs: [{ id: 1, name: "MacBook Pro Speakers", current: true }, { id: 2, name: "Headphones", current: false }] as Output[],
 };
 
 export default function App() {
@@ -143,11 +142,16 @@ export default function App() {
   const [tabPrefs, setTabPrefsRaw] = useState(loadTabPrefs);
   const setTabPrefs = useCallback((p: TabPrefs) => { setTabPrefsRaw(p); localStorage.setItem("island.tabs", JSON.stringify(p)); }, []);
   const shownTabs = tabPrefs.order.filter((t) => !tabPrefs.hidden.includes(t)).map((t) => tabs.find((x) => x.value === t)!);
-  const [wings, setWings] = useState<[boolean, boolean]>([false, false]);
+  const [wings, setWings] = useState<[number, boolean]>([0, false]);
+  const [mirror, setMirror] = useState(false);
+  const [onCall, setOnCall] = useState<Call | null>(null);
+  // Questions from Claude Code. "Later" puts one aside; it stays open in the terminal.
+  const [cards, setCards] = useState<Card[]>(() => (new URLSearchParams(location.search).has("cards") ? sampleCards : []));
+  const [later, setLater] = useState<number[]>([]);
+  const card = cards.find((c) => !later.includes(c.id));
   // Extra panel height a long list asked for. The native glass grows by the same amount.
   const [extra, setExtra] = useState(0);
   const grow = useCallback((px: number) => { setExtra(px); call("set_panel_extra", { px }); }, []);
-  const [wingLeft, setWingLeft] = useState<number | null>(null);
   const [prompt, setPrompt] = useState<string | null>(null);
   // The walkthrough shows once. `tourAuto` plays it by itself (the demo launch).
   const [tourStep, setTourStep] = useState<number | null>(() => (inTauri && localStorage.getItem("island.tour") !== "1" ? 0 : null));
@@ -191,6 +195,8 @@ export default function App() {
     const readLayout = () => invoke<Layout2>("layout").then(setLayout);
     readLayout();
     invoke<boolean>("is_expanded").then(setOpen);
+    invoke<Card[]>("cards").then((c) => c && setCards(c));
+    invoke("set_close_delay", { ms: closeDelay() });
     // The Claude shortcut works before the Dev tab has ever been opened.
     invoke("set_project", { dir: localStorage.getItem("island.dir") || null });
     const off = [
@@ -202,7 +208,11 @@ export default function App() {
       listen<{ name: string; fraction: number; count: number } | null>("island-download", (e) => setDownload(e.payload)),
       listen<boolean>("island-held", (e) => setHeld(e.payload)),
       listen("island-layout", readLayout),
-      listen<[boolean, boolean]>("island-wings", (e) => setWings(e.payload)),
+      listen<Call | null>("island-call", (e) => setOnCall(e.payload)),
+      listen<Card[]>("island-cards", (e) => setCards(e.payload)),
+      listen("island-shelf", () => setShelfVersion((v) => v + 1)),
+      listen<string>("island-tab", (e) => tabs.some((t) => t.value === e.payload) && setTab(e.payload as Tab)),
+      listen<[number, boolean]>("island-wings", (e) => setWings(e.payload)),
       listen("island-focus", () => setTimeout(() => islandRef.current?.querySelector<HTMLElement>("button, [tabindex]")?.focus(), 80)),
       getCurrentWebview().onDragDropEvent(async (e) => {
         const p = e.payload;
@@ -230,8 +240,15 @@ export default function App() {
     return () => clearTimeout(id);
   }, [notice]);
 
-  // The timer readout beside the closed notch.
-  useWhile(wings[0] && !open, 1000, () => call<number | null>("timer_remaining", undefined, null).then(setWingLeft));
+  // The camera never stays on behind a closed panel.
+  useEffect(() => { if (!open) setMirror(false); }, [open]);
+
+  // The panel is held open while a question shows, and let go after it.
+  const asking = card?.id;
+  useEffect(() => {
+    if (asking == null) return;
+    return () => { call("set_held", { on: false }); call("set_pinned", { on: false }); };
+  }, [asking]);
 
   const shownRef = useRef(shownTabs);
   shownRef.current = shownTabs;
@@ -246,6 +263,7 @@ export default function App() {
       if (e.key === "Escape") {
         (document.activeElement as HTMLElement | null)?.blur();
         setPrompt(null);
+        setMirror(false);
         call("set_pinned", { on: false });
         call("set_held", { on: false });
       } else if (e.metaKey && e.key >= "1" && e.key <= String(shownRef.current.length)) {
@@ -265,7 +283,7 @@ export default function App() {
   // natural-scrolling setting to these numbers.
   const swipe = useRef({ sum: 0, at: 0 });
   const onWheel = (e: React.WheelEvent) => {
-    if (prompt != null || Math.abs(e.deltaX) < Math.abs(e.deltaY) * 1.5) return;
+    if (prompt != null || mirror || card || (e.target as Element).closest(".slider") || Math.abs(e.deltaX) < Math.abs(e.deltaY) * 1.5) return;
     const now = performance.now();
     if (now - swipe.current.at < 420) return;
     swipe.current.sum += e.deltaX;
@@ -275,6 +293,7 @@ export default function App() {
     if (i >= 0 && i < shownTabs.length) setTab(shownTabs[i].value);
   };
 
+  const covered = prompt != null || !!card || mirror;
   const top = Math.max(layout.notch_h, 28);
 
   // Deep press: pressing harder on the top of the panel (the notch and the row of tabs)
@@ -343,17 +362,19 @@ export default function App() {
       </span>
       <span className="attention" data-show={attention && !open && !peek && !ask} style={{ width: Math.min(layout.notch_w * 0.3, 56) }} aria-hidden="true" />
 
-      <span className="wing" data-show={wings[0] && !open && !peek && !ask && wingLeft != null} style={{ width: layout.wing, left: `calc(50% - ${layout.notch_w / 2 + layout.wing}px)`, height: top }}>{wingLeft != null ? mmss(wingLeft) : ""}</span>
-
-      <span className="wing" data-show={wings[1] && !open && !peek && !ask} style={{ width: layout.wing, left: `calc(50% + ${layout.notch_w / 2}px)`, height: top }} aria-hidden="true">
-        <span className="bars"><i /><i /><i /><i /></span>
-      </span>
+      <Sides bits={wings[0]} music={wings[1]} hidden={open || !!peek || !!ask} wing={layout.wing} notch={layout.notch_w} height={top} attention={attention} call={onCall} />
 
       <div className="island" data-open={open} data-held={held} inert={!open} ref={islandRef} onWheel={onWheel} onPointerEnter={demo ? () => clearTimeout(demoTimer.current) : undefined} onPointerLeave={demo ? (e) => e.pointerType === "mouse" && demoSoon(false, 300) : undefined} style={{ "--extra": `${extra}px` } as React.CSSProperties}>
         {prompt != null ? (
           <Prompter text={prompt} onDone={() => { setPrompt(null); call("set_pinned", { on: false }); }} />
-        ) : (
-        <div className="island-body flex flex-col gap-3">
+        ) : card ? (
+          <div className="island-body flex flex-col"><AnswerCard key={card.id} open={open} grow={grow} card={card} more={cards.length - later.filter((id) => cards.some((c) => c.id === id)).length - 1} onLater={() => setLater([...later, card.id])} /></div>
+        ) : mirror ? (
+          <Mirror onDone={() => { setMirror(false); call("set_pinned", { on: false }); }} />
+        ) : null}
+        <div className={covered ? "hidden" : "island-body flex flex-col gap-3"}>
+          {!covered && <>
+          {cards.length > 0 && <button type="button" onClick={() => setLater([])} className="-mb-1.5 rounded-full bg-white px-3 py-0.5 text-center text-[11px] font-medium text-black outline-none [text-shadow:none] focus-visible:ring-2 focus-visible:ring-white/70">Claude is still waiting for {cards.length === 1 ? "an answer" : `${cards.length} answers`}</button>}
           <div className="flex justify-center">
             <GlassTabs key={shownTabs.map((t) => t.value).join()} aria-label="Panel" size="sm" value={tab} onValueChange={setTab} options={shownTabs} />
           </div>
@@ -361,14 +382,16 @@ export default function App() {
 
           {tab === "info" && <Info open={open} stats={stats} grow={grow} />}
           {tab === "dev" && <Dev open={open} grow={grow} />}
-          {/* Kept while other tabs show, so a rewrite or launch under way is not lost. */}
-          <AgencyTab open={open && tab === "agency"} grow={grow} />
-          {tab === "clip" && <ClipTab open={open} />}
-          {tab === "music" && <Music open={open} />}
+          </>}
+          {/* Kept while other tabs or a question show, so a rewrite or launch under way is not lost. */}
+          <AgencyTab open={open && tab === "agency" && !covered} grow={grow} />
+          {!covered && <>
+          {tab === "clip" && <ClipTab open={open} grow={grow} onNotice={setNotice} />}
+          {tab === "music" && <Music open={open} grow={grow} onNotice={setNotice} />}
           {tab === "shelf" && <Shelf version={shelfVersion} onNotice={setNotice} />}
-          {tab === "more" && <More onPrompt={setPrompt} onTour={() => setTourStep(0)} tabPrefs={tabPrefs} setTabPrefs={setTabPrefs} />}
+          {tab === "more" && <More open={open} grow={grow} onMirror={() => { call("set_pinned", { on: true }); setMirror(true); }} onPrompt={setPrompt} onTour={() => setTourStep(0)} tabPrefs={tabPrefs} setTabPrefs={setTabPrefs} />}
+          </>}
         </div>
-        )}
 
         <span className="hold-mark" aria-hidden="true" />
         {held && <span className="sr-only" role="status">Panel held open</span>}
@@ -463,7 +486,7 @@ export function useGrow(ref: React.RefObject<HTMLElement | null>, active: boolea
     const need = Math.round(Math.min(MAX_EXTRA, Math.max(0, content - usual)));
     if (need !== asked.current) grow((asked.current = need));
   }, [ref, active, dep, grow]);
-  useEffect(() => () => { if (asked.current) grow(0); }, [grow]);
+  useEffect(() => () => { if (asked.current) grow((asked.current = 0)); }, [grow]);
 }
 const PANEL_H = 252;
 
@@ -471,7 +494,7 @@ const rowClass = "flex items-center gap-2.5 rounded-[12px] bg-white/[0.07] px-3 
 
 const clockFmt = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const dateFmt = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" });
-const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+export const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 const size = (mb: number) => (mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`);
 
@@ -485,7 +508,10 @@ function Info({ open, stats, grow }: { open: boolean; stats: Stats | null; grow:
     setNow(new Date());
     call<number | null>("timer_remaining", undefined, null).then(setLeft);
   });
-  const start = (min: number) => call<number>("timer_start", { secs: min * 60 }, min * 60).then(setLeft);
+  const start = (min: number, label: string) => call<number>("timer_start", { secs: min * 60, label }, min * 60).then(setLeft);
+  const [tiles, setTiles] = useState(loadTiles);
+  const [draft, setDraft] = useState<TileName[] | null>(null);
+  const [day, setDay] = useState(false);
   const [event, setEvent] = useState<NextEvent | null>(null);
   useWhile(open, 30000, () => call<NextEvent>("next_event", undefined, sample.event).then(setEvent));
   const [showApps, setShowApps] = useState<false | "cpu" | "mem" | "disk">(false);
@@ -503,6 +529,18 @@ function Info({ open, stats, grow }: { open: boolean; stats: Stats | null; grow:
     call<Storage>("storage_use", { rescan: again }, sample.storage).then(setStorage);
   });
   useGrow(listBox, open && (showApps === "mem" || showApps === "disk"), showApps === "disk" ? storage : memory, grow);
+
+  // Extra rows of tiles make the panel taller by as much as they need.
+  const rows = tileRows(draft ?? tiles);
+  const room = day ? 90 : draft ? 90 + Math.max(0, rows - 1) * 52 : (Math.max(1, rows) - 1) * 64;
+  useEffect(() => {
+    if (!open || showApps || !room) return;
+    grow(room);
+    return () => grow(0);
+  }, [open, showApps, room, grow]);
+
+  if (day) return <Day open={open} onBack={() => setDay(false)} />;
+  if (draft) return <EditTiles tiles={draft} onChange={setDraft} onDone={(keep) => { if (keep) { setTiles(draft); localStorage.setItem("island.tiles", JSON.stringify(draft)); } setDraft(null); }} />;
 
   if (showApps === "disk") {
     const most = storage?.folders[0]?.gb || 1;
@@ -606,19 +644,10 @@ function Info({ open, stats, grow }: { open: boolean; stats: Stats | null; grow:
         <span>
           {stats?.battery_pct != null && <span className="mr-3 text-neutral-300">{batteryText(stats)}</span>}
           {dateFmt.format(now)}
+          <button type="button" aria-label="Edit the tiles" onClick={() => setDraft(tiles)} className="ml-3 rounded font-sans text-[11px] text-neutral-300 outline-none hover:text-white focus-visible:ring-2 focus-visible:ring-white/70">Edit</button>
         </span>
       </div>
-      <div className="grid grid-cols-3 gap-2.5">
-        <button type="button" className="rounded-[14px] text-left outline-none transition-colors hover:bg-white/[0.08] focus-visible:ring-2 focus-visible:ring-white/70" title="Show the busiest apps" onClick={() => setShowApps("cpu")}>
-          <Tile label="CPU ›" value={stats ? `${Math.round(stats.cpu)}%` : "…"} />
-        </button>
-        <button type="button" className="rounded-[14px] text-left outline-none transition-colors hover:bg-white/[0.08] focus-visible:ring-2 focus-visible:ring-white/70" title="Show what is using memory" onClick={() => setShowApps("mem")}>
-          <Tile label="MEM ›" value={stats ? `${Math.round(stats.mem)}%` : "…"} />
-        </button>
-        <button type="button" className="rounded-[14px] text-left outline-none transition-colors hover:bg-white/[0.08] focus-visible:ring-2 focus-visible:ring-white/70" title="Show what is using storage" onClick={() => setShowApps("disk")}>
-          <Tile label="SSD free ›" value={stats ? `${Math.round(stats.disk_free_gb)}G` : "…"} />
-        </button>
-      </div>
+      <Tiles open={open} stats={stats} tiles={tiles} onOpen={setShowApps} />
       {event && event.access !== "denied" && (
         <div className="flex h-6 items-center gap-2 px-1 text-[12px] text-neutral-300">
           <span className="shrink-0">Next</span>
@@ -630,7 +659,7 @@ function Info({ open, stats, grow }: { open: boolean; stats: Stats | null; grow:
           ) : event.title && event.start ? (
             <>
               <span className="shrink-0 font-mono text-white tabular-nums">{eventTime(event.start, now)}</span>
-              <span className="mr-auto min-w-0 truncate text-neutral-100">{event.title}</span>
+              <button type="button" title="Show today and tomorrow" onClick={() => setDay(true)} className="mr-auto min-w-0 truncate rounded text-left text-neutral-100 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-white/70">{event.title} ›</button>
               {event.has_link && <Pill onClick={() => call("join_event")}>Join</Pill>}
             </>
           ) : (
@@ -638,17 +667,7 @@ function Info({ open, stats, grow }: { open: boolean; stats: Stats | null; grow:
           )}
         </div>
       )}
-      <div className="flex items-center gap-2 px-1 text-[12px] text-neutral-300">
-        <span className="mr-auto">Timer</span>
-        {left == null ? (
-          [5, 15, 25].map((m) => <Pill key={m} onClick={() => start(m)} label={`Start a ${m} minute timer`}>{m} min</Pill>)
-        ) : (
-          <>
-            <span className="font-mono text-[13px] text-white tabular-nums">{mmss(left)} left</span>
-            <Pill onClick={() => call("timer_cancel").then(() => setLeft(null))}>Cancel</Pill>
-          </>
-        )}
-      </div>
+      <TimerRow left={left == null ? null : left >= 3600 ? `${Math.floor(left / 3600)}:${mmss(left % 3600).padStart(5, "0")}` : mmss(left)} start={start} cancel={() => call("timer_cancel").then(() => setLeft(null))} />
     </div>
   );
 }
@@ -691,6 +710,7 @@ function Dev({ open, grow }: { open: boolean; grow: (px: number) => void }) {
   const [dir, setDir] = useState(() => localStorage.getItem("island.dir") ?? "");
   const [sessions, setSessions] = useState<Session[] | null>(null);
   const [usage, setUsage] = useState<Usage | null>(null);
+  const [edits, setEdits] = useState<Record<string, Activity>>({});
   const [error, setError] = useState("");
   const [view, setView] = useState<"sessions" | "ports" | "git">(() => (localStorage.getItem("island.dev") as "sessions") || "sessions");
   const [ports, setPorts] = useState<Ports | null>(null);
@@ -703,6 +723,7 @@ function Dev({ open, grow }: { open: boolean; grow: (px: number) => void }) {
     call<Project[]>("projects", undefined, sample.projects).then(setProjects);
     if (v === "sessions") {
       call<Session[]>("claude_sessions", undefined, sample.sessions).then(setSessions, (e) => { setSessions([]); setError(String(e)); });
+      call<Record<string, Activity>>("agent_edits", undefined, {}).then((e) => setEdits(e ?? {}));
       call<Usage | null>("claude_usage", undefined, sample.usage).then(setUsage);
     }
     if (v === "ports") call<Ports>("ports", undefined, sample.ports).then(setPorts);
@@ -809,7 +830,7 @@ function Dev({ open, grow }: { open: boolean; grow: (px: number) => void }) {
                 className="flex w-full items-center gap-2.5 rounded-[14px] bg-white/[0.07] px-3 py-1.5 text-left ring-1 ring-white/[0.12] outline-none ring-inset transition-colors hover:bg-white/[0.14] focus-visible:ring-2 focus-visible:ring-white/70"
               >
                 <StatusDot status={s.status} />
-                <span className="min-w-0 flex-1 truncate text-[13px]">{s.name || s.folder || "Session"}</span>
+                <span className="min-w-0 flex-1 truncate text-[13px]">{s.name || s.folder || "Session"}{s.id && edits[s.id] && <span className="block truncate font-mono text-[10px] text-neutral-300" translate="no">{edits[s.id].file} +{edits[s.id].added} −{edits[s.id].removed}</span>}</span>
                 <span className="max-w-24 shrink-0 truncate font-mono text-[11px] text-neutral-300">{s.folder}</span>
                 <span className="w-12 shrink-0 text-right text-[11px] text-neutral-300">{s.status}</span>
               </button>
@@ -842,108 +863,6 @@ function StatusDot({ status }: { status: string }) {
   return <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${busy ? "status-busy bg-white" : waiting ? "ring-[1.5px] ring-white ring-inset" : "bg-white/35"}`} />;
 }
 
-function ClipTab({ open }: { open: boolean }) {
-  const [clips, setClips] = useState<Clip[]>([]);
-  const [q, setQ] = useState("");
-  const [copied, setCopied] = useState(false);
-  const load = useCallback(() => call<Clip[]>("clip_list", undefined, sample.clips).then(setClips), []);
-  useWhile(open, 2000, load);
-  const shown = q ? clips.filter((c) => c.preview.toLowerCase().includes(q.toLowerCase())) : clips;
-
-  return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2 px-1">
-      <div className="flex items-center gap-2">
-        <input
-          type="search"
-          name="clip-search"
-          aria-label="Search clipboard history"
-          placeholder="Search copied text…"
-          autoComplete="off"
-          spellCheck={false}
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          className="h-7 min-w-0 flex-1 rounded-full bg-white/[0.08] px-3.5 text-[12px] text-white ring-1 ring-white/[0.14] outline-none ring-inset placeholder:text-neutral-400 focus-visible:ring-2 focus-visible:ring-white/60"
-        />
-        <span className="w-12 text-center text-[11px] text-neutral-200" aria-live="polite">{copied ? "Copied" : ""}</span>
-        <Pill onClick={() => call("clip_clear").then(load)}>Clear</Pill>
-      </div>
-      <ul className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain">
-        {shown.length === 0 && <li className="px-1 text-xs text-neutral-400">{clips.length ? "Nothing matches." : "Text you copy shows up here. Passwords from password managers are skipped."}</li>}
-        {shown.map((c) => (
-          <li key={c.id}>
-            <button
-              type="button"
-              title="Copy again"
-              onClick={() => call("clip_copy", { id: c.id }).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1200); load(); })}
-              className="block w-full truncate rounded-[10px] bg-white/[0.06] px-2.5 py-1 text-left font-mono text-[12px] text-neutral-100 outline-none transition-colors hover:bg-white/[0.14] focus-visible:ring-2 focus-visible:ring-white/70"
-            >
-              {c.preview}
-            </button>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-function Music({ open }: { open: boolean }) {
-  const [np, setNp] = useState<NowPlaying | null | undefined>(undefined);
-  const load = useCallback(() => call<NowPlaying | null>("media_state", undefined, sample.playing).then(setNp), []);
-  useWhile(open, 2000, load);
-  const send = (action: string) => np && call("media_cmd", { app: np.app, action }).then(() => setTimeout(load, 250));
-  const [outs, setOuts] = useState<Output[]>([]);
-  useWhile(open, 5000, () => call<Output[]>("audio_outputs", undefined, sample.outputs).then(setOuts));
-  const output = outs.length > 1 && (
-    <div className="flex items-center gap-2 text-[11px] text-neutral-300">
-      <label htmlFor="out" className="shrink-0">Plays on</label>
-      <select
-        id="out"
-        name="audio-output"
-        value={outs.find((o) => o.current)?.id ?? ""}
-        onChange={(e) => call<Output[]>("set_audio_output", { id: Number(e.target.value) }, outs).then(setOuts, () => {})}
-        className="h-6 min-w-0 flex-1 appearance-none truncate rounded-full bg-white/[0.08] px-3 text-[11px] text-white ring-1 ring-white/[0.14] outline-none ring-inset focus-visible:ring-2 focus-visible:ring-white/60"
-      >
-        {outs.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-      </select>
-    </div>
-  );
-
-  if (np === undefined) return <p className="flex flex-1 items-center justify-center text-sm text-neutral-400">Loading…</p>;
-  if (np === null) return <div className="flex flex-1 flex-col justify-between px-1"><p className="flex flex-1 items-center justify-center px-6 text-center text-sm text-neutral-400">Nothing is playing in Spotify or Music.</p>{output}</div>;
-  const progress = np.duration > 0 ? Math.min(1, np.position / np.duration) : 0;
-
-  return (
-    <div className="flex flex-1 flex-col justify-between gap-2 px-1">
-    <div className="flex items-center gap-4">
-      {np.art_url ? (
-        <img src={np.art_url} alt="" width={72} height={72} className="size-[72px] shrink-0 rounded-[14px] object-cover" />
-      ) : (
-        <div className="flex size-[72px] shrink-0 items-center justify-center rounded-[14px] bg-white/[0.08] text-2xl text-neutral-400 ring-1 ring-white/[0.14] ring-inset" aria-hidden="true">♪</div>
-      )}
-      <div className="flex min-w-0 flex-1 flex-col gap-2">
-        <div>
-          <p className="truncate text-[15px] font-semibold">{np.title}</p>
-          <p className="truncate text-[12px] text-neutral-300">{np.artist} · <span translate="no">{np.app}</span></p>
-        </div>
-        <div className="flex items-center gap-2 font-mono text-[10px] text-neutral-300 tabular-nums">
-          <span>{mmss(np.position)}</span>
-          <div className="h-1 flex-1 overflow-hidden rounded-full bg-white/15">
-            <div className="h-full origin-left bg-white" style={{ transform: `scaleX(${progress})` }} />
-          </div>
-          <span>{mmss(np.duration)}</span>
-        </div>
-        <div className="flex justify-center gap-2">
-          <Pill wide onClick={() => send("previous")} label="Previous track">◀◀</Pill>
-          <Pill wide onClick={() => send("playpause")} label={np.playing ? "Pause" : "Play"}>{np.playing ? "Pause" : "Play"}</Pill>
-          <Pill wide onClick={() => send("next")} label="Next track">▶▶</Pill>
-        </div>
-      </div>
-    </div>
-    {output}
-    </div>
-  );
-}
-
 function Shelf({ version, onNotice }: { version: number; onNotice: (s: string) => void }) {
   const [items, setItems] = useState<ShelfItem[]>([]);
   useEffect(() => {
@@ -954,8 +873,12 @@ function Shelf({ version, onNotice }: { version: number; onNotice: (s: string) =
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2 px-1">
       <div className="flex items-center justify-between text-[11px] text-neutral-300">
-        <span>{items.length ? "Drag an item out to move it. Click its name to show it in Finder." : ""}</span>
-        {items.length > 0 && <Pill onClick={() => act("shelf_clear")}>Clear</Pill>}
+        <span>{items.length ? "Drag an item out to use it. ⋯ converts it." : ""}</span>
+        <span className="flex gap-1">
+          <Pill label="Put the clipboard on the shelf" onClick={() => act("shelf_paste")}>Paste</Pill>
+          {items.length > 0 && <Pill label="AirDrop everything on the shelf" onClick={() => call("shelf_airdrop", { path: null }).catch((e) => onNotice(String(e)))}>AirDrop</Pill>}
+          {items.length > 0 && <Pill onClick={() => act("shelf_clear")}>Clear</Pill>}
+        </span>
       </div>
       {items.length === 0 && <p className="flex flex-1 items-center justify-center px-6 text-center text-sm text-neutral-400">Drag files to the notch to hold them here.</p>}
       <ul className="grid min-h-0 grid-cols-2 gap-1.5 overflow-y-auto overscroll-contain">
@@ -967,6 +890,8 @@ function Shelf({ version, onNotice }: { version: number; onNotice: (s: string) =
 
 function ShelfRow({ item, act, onNotice }: { item: ShelfItem; act: (cmd: string, args?: Record<string, unknown>) => void; onNotice: (s: string) => void }) {
   const ref = useRef<HTMLLIElement>(null);
+  // What the file can become. Shown in place of its name after a press on ⋯.
+  const [into, setInto] = useState<string[] | null>(null);
   // Dragging the row starts a real macOS drag of the file itself.
   useEffect(() => {
     if (!inTauri || !ref.current) return;
@@ -975,24 +900,67 @@ function ShelfRow({ item, act, onNotice }: { item: ShelfItem; act: (cmd: string,
 
   return (
     <li ref={ref} className="flex min-w-0 cursor-grab items-center gap-1 rounded-[12px] bg-white/[0.07] py-1 pr-1 pl-2.5 ring-1 ring-white/[0.12] ring-inset active:cursor-grabbing">
-      <button type="button" title="Show in Finder" onClick={() => call("reveal", { path: item.path }).catch((e) => onNotice(String(e)))} className="min-w-0 flex-1 truncate rounded text-left text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-white/70">
+      {into ? (
+        <span className="flex min-w-0 flex-1 flex-wrap gap-1">
+          {into.map((t) => <Pill key={t} label={`Convert ${item.name} to ${t}`} onClick={() => { setInto(null); act("shelf_convert", { path: item.path, to: t }); }}>{t}</Pill>)}
+          <Pill label={`AirDrop ${item.name}`} onClick={() => { setInto(null); call("shelf_airdrop", { path: item.path }).catch((e) => onNotice(String(e))); }}>AirDrop</Pill>
+        </span>
+      ) : <button type="button" title="Show in Finder" onClick={() => call("reveal", { path: item.path }).catch((e) => onNotice(String(e)))} className="min-w-0 flex-1 truncate rounded text-left text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-white/70">
         {item.is_dir ? "▸ " : ""}{item.name}
-      </button>
+      </button>}
+      {!item.is_dir && <button type="button" aria-label={`Convert or send ${item.name}`} aria-expanded={!!into} onClick={() => (into ? setInto(null) : call<string[]>("convert_targets", { path: item.path }, ["png", "jpeg", "pdf"]).then(setInto))} className="size-6 shrink-0 rounded-full text-neutral-300 outline-none hover:bg-white/15 hover:text-white focus-visible:ring-2 focus-visible:ring-white/70">⋯</button>}
       {item.is_dir && <Pill onClick={() => call("launch_claude", { dir: item.path }).catch((e) => onNotice(String(e)))}>Claude</Pill>}
       <button type="button" aria-label={`Remove ${item.name} from the shelf`} onClick={() => act("shelf_remove", { path: item.path })} className="size-6 shrink-0 rounded-full text-neutral-300 outline-none hover:bg-white/15 hover:text-white focus-visible:ring-2 focus-visible:ring-white/70">×</button>
     </li>
   );
 }
 
+/** How long the panel waits after the pointer leaves, in milliseconds. */
+const closeDelay = () => Number(localStorage.getItem("island.close")) || 300;
+
+/** The settings, in groups: the name, the label and what is said after switching it on. */
+const groups: [string, [keyof Switches, string, string][]][] = [
+  ["Claude", [
+    ["answers", "Answer from the notch", "Added hooks to Claude Code's settings. New sessions ask here and in the terminal."],
+    ["usage", "Claude usage", "Added a status line to Claude Code. Limits appear after its next reply."],
+    ["shell_ping", "Command pings", "Added one line to your .zshrc. Open a new terminal window to start."],
+    ["face", "Face by the notch", "It watches the pointer, thinks while Claude works and looks up when Claude waits."],
+  ]],
+  ["Lines under the notch", [
+    ["power", "Power and headphones", "Charging, a low battery, headphones and a nearly full disk get a line."],
+    ["notices", "Other apps' notifications", "Notifications show under the notch, with an Open button, instead of in the corner."],
+    ["song", "Song by the notch", "A new song gets a line, and small bars move while it plays."],
+    ["lyrics_line", "Lyrics under the notch", "The words come from lrclib.net, which gets the song's title, artist and length."],
+    ["mic", "Offer the Mac's mic", "When headphones take over the mic, a line under the notch offers the Mac's own."],
+    ["shipyard", "Shipyard offers", "New downloads show Shipyard's suggestion under the notch, with a button to file them."],
+  ]],
+  ["Extras", [
+    ["calls", "Call timer", "A call shows how long it has been going."],
+    ["to_shelf", "Catch new files", "Downloads and screenshots land on the shelf. macOS asks once about each folder."],
+    ["dictation", "Hold Fn to dictate", "Hold the key, talk, let go. The text is typed where you were. It stays on this Mac."],
+    ["dictation_option", "Use right Option instead", "Dictation now uses the right Option key."],
+    ["app_grid", "Apps on ⇧⌘Space", "Shift-Command-Space shows every app."],
+    ["menu_bar", "Menu bar item", "The Mac's numbers and controls are in the menu bar too."],
+  ]],
+  ["Island", [
+    ["login", "Start at login", "Island will start the next time you log in."],
+    ["hide_full", "Hide in full screen", "Island stays out of sight while an app fills the screen."],
+    ["click_only", "Open on click only", "Resting the pointer on the notch no longer opens the panel."],
+  ]],
+];
+
 const moreViews = [{ value: "tools" as const, label: "Tools" }, { value: "settings" as const, label: "Settings" }, { value: "tabs" as const, label: "Tabs" }];
 
-function More({ onPrompt, onTour, tabPrefs, setTabPrefs }: { onPrompt: (text: string) => void; onTour: () => void; tabPrefs: TabPrefs; setTabPrefs: (p: TabPrefs) => void }) {
+function More({ open, grow, onMirror, onPrompt, onTour, tabPrefs, setTabPrefs }: { open: boolean; grow: (px: number) => void; onMirror: () => void; onPrompt: (text: string) => void; onTour: () => void; tabPrefs: TabPrefs; setTabPrefs: (p: TabPrefs) => void }) {
   const [view, setView] = useState<"tools" | "settings" | "tabs">("tools");
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [awake, setAwake] = useState(false);
-  const [sw, setSw] = useState<Switches>({ login: false, shell_ping: false, usage: false, song: false, mic: true, shipyard: true, boardwalk: false });
+  const [sw, setSw] = useState<Switches>(switchesOff);
   const [note, setNote] = useState("");
+  const [delay, setDelay] = useState(closeDelay);
+  const list = useRef<HTMLDivElement>(null);
+  useGrow(list, open && view === "settings", view, grow);
 
   useEffect(() => {
     call<boolean>("keep_awake_on", undefined, false).then(setAwake);
@@ -1015,7 +983,7 @@ function More({ onPrompt, onTour, tabPrefs, setTabPrefs }: { onPrompt: (text: st
 
   const saveNote = () => call<string>("quick_note", { text }, "sample.md").then((f) => { setText(""); setNote(`Saved to ${f}`); }, (e) => setNote(String(e)));
   const startPrompter = () =>
-    call<string | null>("clip_text", { id: 0 }, "This is sample prompter text. Copy your script, then press Prompter. It scrolls here, right under the camera, so you can read it while looking at the lens.").then((t) =>
+    native<string | null>("clip.text", {}, "This is sample prompter text. Copy your script, then press Prompter. It scrolls here, right under the camera, so you can read it while looking at the lens.").then((t) =>
       t ? (call("set_pinned", { on: true }), onPrompt(t)) : setNote("Copy your script first, then press Prompter."),
     );
 
@@ -1080,10 +1048,12 @@ function More({ onPrompt, onTour, tabPrefs, setTabPrefs }: { onPrompt: (text: st
           <Pill wide onClick={() => { setNote("Drag a box around the text or QR code."); call("grab_text").catch((e) => setNote(String(e))); }}>Grab Text</Pill>
           <Pill wide onClick={() => { if (busy) return; setBusy(true); setNote("Testing, about 15 seconds…"); call<string>("speed_test", undefined, "Down 412 Mbps, up 38 Mbps").then(setNote, (e) => setNote(String(e))).finally(() => setBusy(false)); }}>Speed Test</Pill>
           <Pill wide onClick={startPrompter}>Prompter</Pill>
+          <Pill wide onClick={onMirror}>Mirror</Pill>
         </div>
         <div className="flex items-center gap-2">
           <Pill wide onClick={() => act("toggle_dark_mode")}>Light / Dark</Pill>
           <Pill wide onClick={() => act("screenshot")}>Screenshot</Pill>
+          <Pill wide label="Show every app" onClick={() => native("grid.toggle").catch((e) => setNote(String(e)))}>Apps</Pill>
           <button
             type="button"
             aria-pressed={awake}
@@ -1107,13 +1077,19 @@ function More({ onPrompt, onTour, tabPrefs, setTabPrefs }: { onPrompt: (text: st
           <Pill wide onClick={() => act("quit")}>Quit Island</Pill>
         </span>
       </div>
-      <div className="grid min-h-0 flex-1 grid-cols-2 content-start gap-x-4 gap-y-1.5 overflow-y-auto overscroll-contain">
-        <Switch {...row} checked={sw.login} label="Start at login" onChange={(on) => flip("login", on, "Island will start the next time you log in.")} />
-        <Switch {...row} checked={sw.shell_ping} label="Command pings" onChange={(on) => flip("shell_ping", on, "Added one line to your .zshrc. Open a new terminal window to start.")} />
-        <Switch {...row} checked={sw.usage} label="Claude usage" onChange={(on) => flip("usage", on, "Added a status line to Claude Code. Limits appear after its next reply.")} />
-        <Switch {...row} checked={sw.song} label="Song by the notch" onChange={(on) => flip("song", on, "macOS may ask to let Island control your music app.")} />
-        <Switch {...row} checked={sw.mic} label="Offer the Mac's mic" onChange={(on) => flip("mic", on, "When headphones take over the mic, a line under the notch offers the Mac's own.")} />
-        <Switch {...row} checked={sw.shipyard} label="Shipyard offers" onChange={(on) => flip("shipyard", on, "New downloads show Shipyard's suggestion under the notch, with a button to file them.")} />
+      <div ref={list} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        {groups.map(([name, items]) => (
+          <section key={name} className="pb-2">
+            <h2 className="pb-1 text-[11px] font-semibold text-neutral-300">{name}</h2>
+            <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
+              {items.map(([key, label, done]) => <Switch key={key} {...row} checked={sw[key]} label={label} onChange={(on) => flip(key, on, done)} />)}
+            </div>
+          </section>
+        ))}
+        <label className="flex items-center gap-3 pb-1 text-[12px]">Close after
+          <Slider label="Time before the panel closes" value={delay} min={100} max={2000} step={100} text={`${delay / 1000} seconds`} onChange={(ms) => { setDelay(ms); localStorage.setItem("island.close", String(ms)); call("set_close_delay", { ms }); }} />
+          <span className="w-10 text-right font-mono text-[11px] tabular-nums">{delay / 1000} s</span>
+        </label>
       </div>
       <p className="min-h-4 truncate text-[11px] text-neutral-200" aria-live="polite" title={note}>{note}</p>
     </div>
@@ -1152,17 +1128,6 @@ function Prompter({ text, onDone }: { text: string; onDone: () => void }) {
         <Pill wide onClick={() => { y.current = 0; }}>Restart</Pill>
         <Pill wide onClick={onDone}>Done</Pill>
       </div>
-    </div>
-  );
-}
-
-// Plain tiles, not glass: the page cannot see the desktop, so the native glass behind the
-// page does the see-through and the tiles only add a faint fill and edge on top of it.
-function Tile({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-[14px] bg-white/[0.07] px-3.5 py-1.5 ring-1 ring-white/[0.14] ring-inset">
-      <p className="text-[10px] font-semibold tracking-wider text-neutral-300">{label}</p>
-      <p className="text-[21px] leading-7 font-semibold tabular-nums">{value}</p>
     </div>
   );
 }

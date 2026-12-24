@@ -6,6 +6,19 @@
   <string>Island uses this to switch between light and dark appearance when you press its button.</string>
   <key>NSCalendarsFullAccessUsageDescription</key>
   <string>Island shows your next calendar event in its panel. Nothing leaves this Mac.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Island listens only while you hold the dictation key.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Island turns what you say into text, on this Mac.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Island shows you the camera picture when you open the mirror. Nothing is recorded.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Island needs this to change the volume of one app. Nothing is recorded or stored.</string>
+  <key>CFBundleURLTypes</key>
+  <array><dict>
+    <key>CFBundleURLName</key><string>com.mitchell.island-rs</string>
+    <key>CFBundleURLSchemes</key><array><string>island</string></array>
+  </dict></array>
   <key>LSUIElement</key>
   <true/>
 </dict>

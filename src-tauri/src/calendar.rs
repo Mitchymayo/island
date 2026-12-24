@@ -21,7 +21,7 @@ pub struct Next {
     pub title: Option<String>,
     /// Start time, seconds since 1970.
     pub start: Option<f64>,
-    has_link: bool,
+    pub has_link: bool,
 }
 
 fn status() -> isize {
@@ -42,11 +42,13 @@ unsafe fn text(obj: *mut AnyObject, getter: objc2::runtime::Sel) -> String {
 
 /// Finds a video-meeting link in an event's address, place or notes.
 fn meeting_link(fields: &[String]) -> Option<String> {
-    const HOSTS: [&str; 5] = ["zoom.us/", "meet.google.com/", "teams.microsoft.com/", "webex.com/", "facetime.apple.com/"];
+    const HOSTS: [&str; 5] = ["zoom.us", "meet.google.com", "teams.microsoft.com", "webex.com", "facetime.apple.com"];
     fields.iter().find_map(|f| {
         f.match_indices("https://").find_map(|(i, _)| {
             let link: String = f[i..].chars().take_while(|c| !c.is_whitespace() && !matches!(c, '"' | '<' | '>' | ')' | ']')).collect();
-            HOSTS.iter().any(|h| link.contains(h)).then_some(link)
+            // The site itself, not just the name somewhere in the address.
+            let site = link["https://".len()..].split(['/', '?', '#', '\\']).next().unwrap_or("").to_lowercase();
+            HOSTS.iter().any(|h| site == *h || site.strip_suffix(h).is_some_and(|s| s.ends_with('.') && !s.contains('@'))).then_some(link)
         })
     })
 }
@@ -103,6 +105,60 @@ pub fn next(link: &JoinLink) -> Next {
         let _: () = msg_send![store, release];
         result
     })
+}
+
+#[derive(serde::Serialize)]
+pub struct DayEvent {
+    title: String,
+    start: f64,
+    end: f64,
+    all_day: bool,
+    place: String,
+    link: Option<String>,
+}
+
+/// Today and tomorrow, in order. Events that have ended are left out.
+#[tauri::command(async)]
+pub fn day_events() -> Vec<DayEvent> {
+    if !allowed() {
+        return Vec::new();
+    }
+    autoreleasepool(|_| unsafe {
+        let (Some(store_cls), Some(date_cls), Some(cal_cls)) = (AnyClass::get(c"EKEventStore"), AnyClass::get(c"NSDate"), AnyClass::get(c"NSCalendar")) else { return Vec::new() };
+        let store: *mut AnyObject = msg_send![store_cls, new];
+        let now: *mut AnyObject = msg_send![date_cls, date];
+        let cal: *mut AnyObject = msg_send![cal_cls, currentCalendar];
+        let in_two: *mut AnyObject = msg_send![date_cls, dateWithTimeIntervalSinceNow: 172_800.0f64];
+        let end: *mut AnyObject = msg_send![cal, startOfDayForDate: in_two];
+        let nil: *mut AnyObject = std::ptr::null_mut();
+        let pred: *mut AnyObject = msg_send![store, predicateForEventsWithStartDate: now, endDate: end, calendars: nil];
+        let events: *mut AnyObject = msg_send![store, eventsMatchingPredicate: pred];
+        let n: usize = if events.is_null() { 0 } else { msg_send![events, count] };
+        let mut out = Vec::new();
+        for i in 0..n {
+            let ev: *mut AnyObject = msg_send![events, objectAtIndex: i];
+            let all_day: Bool = msg_send![ev, isAllDay];
+            let (s, e): (*mut AnyObject, *mut AnyObject) = (msg_send![ev, startDate], msg_send![ev, endDate]);
+            let url: *mut AnyObject = msg_send![ev, URL];
+            let address = if url.is_null() { String::new() } else { text(url, objc2::sel!(absoluteString)) };
+            let place = text(ev, objc2::sel!(location));
+            let link = meeting_link(&[address, place.clone(), text(ev, objc2::sel!(notes))]);
+            out.push(DayEvent { title: text(ev, objc2::sel!(title)), start: msg_send![s, timeIntervalSince1970], end: msg_send![e, timeIntervalSince1970], all_day: all_day.as_bool(), place, link });
+        }
+        let _: () = msg_send![store, release];
+        out.sort_by(|a, b| a.start.total_cmp(&b.start));
+        out
+    })
+}
+
+/// Opens a meeting from the day's list. The link must be one that is in the calendar now.
+#[tauri::command(async)]
+pub fn join_link(link: String) -> Result<(), String> {
+    if !day_events().iter().any(|e| e.link.as_ref() == Some(&link)) {
+        return Err("That event is no longer in the calendar.".into());
+    }
+    std::process::Command::new("/usr/bin/open").arg(&link).status().map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[tauri::command(async)]

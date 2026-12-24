@@ -88,6 +88,8 @@ pub struct Session {
     pub folder: String,
     pub status: String,
     kind: String,
+    /// Claude Code's own id for the session.
+    pub id: String,
 }
 
 /// Claude Code sessions that are running now, from `claude agents --json` (the supported
@@ -108,6 +110,7 @@ pub fn claude_sessions() -> Result<Vec<Session>, String> {
                     folder: Path::new(&text(s, "cwd")).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),
                     status: text(s, "status"),
                     kind: text(s, "kind"),
+                    id: text(s, "sessionId"),
                 })
                 .collect()
         })
@@ -167,7 +170,7 @@ pub fn screenshot() -> Result<(), String> {
 
 /// Keeps the Mac and its display awake while on. The helper ends by itself if Island quits.
 #[tauri::command]
-pub fn set_keep_awake(on: bool, awake: tauri::State<'_, KeepAwake>) -> Result<bool, String> {
+pub fn set_keep_awake(on: bool, awake: tauri::State<'_, KeepAwake>, signals: tauri::State<'_, std::sync::Arc<crate::Signals>>) -> Result<bool, String> {
     let mut slot = awake.0.lock().unwrap();
     if let Some(mut c) = slot.take() {
         let _ = c.kill();
@@ -177,6 +180,7 @@ pub fn set_keep_awake(on: bool, awake: tauri::State<'_, KeepAwake>) -> Result<bo
         let child = Command::new("/usr/bin/caffeinate").args(["-di", "-w", &std::process::id().to_string()]).spawn().map_err(|e| e.to_string())?;
         *slot = Some(child);
     }
+    signals.set_side(crate::side::AWAKE, on);
     Ok(on)
 }
 
