@@ -47,8 +47,10 @@
       return null;
     },
     projects: [], claude_sessions: [], claude_usage: null, ports: { lights: [], ports: [] }, git_state: null,
-    clip_list: [], media_state: null, audio_outputs: [], shelf_list: [], keep_awake_on: false,
-    switches: { login: false, shell_ping: false, usage: false, song: false },
+    media_state: null, cards: [], agent_edits: {}, day_events: [], batteries: [], lyrics: [], notes_read: "", convert_targets: ["pdf"],
+    // Commands of the Swift part, by name. __island.set("native", fn) replaces them.
+    native: (a) => ({ "clip.list": [], "sound.apps": [], "sound.mac": { level: 0.5, muted: false, device: "Speakers" }, "mic.state": { muted: false, secs: 65 } })[a.name] ?? null, audio_outputs: [], shelf_list: [], keep_awake_on: false,
+    switches: { login: false, shell_ping: false, usage: false, song: false, answers: false },
   };
 
   function run(id, data) {

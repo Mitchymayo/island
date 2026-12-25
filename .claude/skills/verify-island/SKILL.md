@@ -46,7 +46,7 @@ This is read-only. It reports repo HEAD, the installed build time, running Islan
 
 Bridge: `scripts/island.sh ab <agent-browser args>`. This is `agent-browser --session verify-island`, always muted, with no outbound version check. Useful handles, all real:
 
-- Accessible names: radios `Info` `Dev` `Clip` `Music` `Shelf` `More`. Tile buttons `CPU › N%`, `MEM › N%`, `SSD free › NG`. `Back`, `Measure again` (the Rescan pill), `Show <folder> in Finder`, `Quit <app>`, `Start a 5 minute timer`. The status `Panel held open` appears while held.
+- Accessible names: tab buttons `Home` `Dev` `Music` `Clip` `Shelf` (`Shelf, items: N`), then `Search` `Customize` `Settings`. Dev holds `Claude` `Agency` `Ports` `Git`. Tiles have titles such as `Show what is using memory`. While editing: `Remove <name>`, `Add <name>`, `Undo the last change`, `Put Home and the tabs back as they came`, `Done`. Settings is its own window (`?settings=<page>`). The status `Panel held open` appears while held.
 - Click: `scripts/island.sh ab find role button click --name "SSD free › 412G"` (the name includes the live value; read it from `ab snapshot -i` first).
 - DOM state: `.island[data-open]`, `.island[data-held]`, `.download[data-show][data-known]` with child `style.transform = scaleX(f)`, `.peek[data-show]`, `.attention[data-show]`, `.hold-mark`.
 - Shim API (`ab eval`): `__island.emit(event, payload)`, `__island.callsOf("storage_use")`, `__island.calls`, `__island.set(cmd, valueOrFn)`, `__island.listeners()`. Each `ab eval` shares one global scope: wrap code in `(()=>{ … })()` if it declares `const`.
