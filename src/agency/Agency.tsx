@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { GlassButton } from "@/components/liquid-glass";
 import { Switch } from "@/components/liquid-glass/controls/Switch";
-import { call, Pill, Seg, useGrow, useWhile, type Switches } from "../App";
+import { call, Pill, Seg, useGrow, useWhile, type Grow, type Switches } from "../App";
 import { PixelWorker, type State } from "./Worker";
 import "./agency.css";
 
@@ -37,7 +37,7 @@ function hatOf(w: Worker) {
   return [...(w.id || String(w.pid))].reduce((sum, c) => sum + c.charCodeAt(0), 0);
 }
 
-export function AgencyTab({ open, grow }: { open: boolean; grow: (px: number) => void }) {
+export function AgencyTab({ open, grow }: { open: boolean; grow: Grow }) {
   const box = useRef<HTMLDivElement>(null);
   const [workers, setWorkers] = useState<Worker[] | null>(null);
   const [prompt, setPrompt] = useState(() => saved("prompt"));

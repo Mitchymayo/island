@@ -1,6 +1,6 @@
 /** The Music tab: the player for any app, synced lyrics, and a volume for each app. */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { call, mmss, Seg, useGrow, useWhile } from "../App";
+import { call, mmss, useGrow, useWhile, type Grow } from "../App";
 import { field, Glyph, native, Round, row, Slider } from "./kit";
 
 export type NowPlaying = { app: string; bundle: string; playing: boolean; title: string; artist: string; album: string; art_url: string; position: number; duration: number; shuffle: number | null; repeat: number | null };
@@ -25,33 +25,38 @@ export function useNowPlaying(open: boolean) {
   return { np, send, setNp };
 }
 
-export function Music({ open, grow, onNotice }: { open: boolean; grow: (px: number) => void; onNotice: (s: string) => void }) {
+export function Music({ open, grow, onNotice }: { open: boolean; grow: Grow; onNotice: (s: string) => void }) {
+  // One page: the player, the Mac's volume, and under them either the words or a slider for each app.
   const [view, setView] = useState<View>(() => (localStorage.getItem("island.music") as View) || "player");
+  const show = (v: View) => { const to = view === v ? "player" : v; setView(to); localStorage.setItem("island.music", to); };
   const { np, send, setNp } = useNowPlaying(open);
-  const [outs, setOuts] = useState<Output[]>([]);
-  useWhile(open && view !== "lyrics", 5000, () => call<Output[]>("audio_outputs", undefined, sampleOuts).then(setOuts));
-
+  useEffect(() => { if (!open || view !== "lyrics" || !np) return; grow(150, "lyrics"); return () => grow(0, "lyrics"); }, [open, view, !np, grow]);
+  const toggle = (v: View, label: string) => (
+    <button type="button" aria-expanded={view === v} onClick={() => show(v)} className={`h-7 shrink-0 rounded-full px-3 text-[12px] ring-1 outline-none ring-inset transition-colors focus-visible:ring-2 focus-visible:ring-white/70 ${view === v ? "bg-white text-black ring-white [text-shadow:none]" : "bg-white/[0.09] text-white ring-white/[0.16] hover:bg-white/[0.18]"}`}>{label}</button>
+  );
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2 px-1">
-      <div className="flex items-center justify-between gap-2">
-        <Seg label="Music view" value={view} onChange={(v) => { setView(v); localStorage.setItem("island.music", v); }} options={[{ value: "player", label: "Player" }, { value: "lyrics", label: "Lyrics" }, { value: "volume", label: "Volume" }]} />
-        {view !== "lyrics" && outs.length > 1 && (
-          <select
-            name="audio-output" aria-label="Play sound on" value={outs.find((o) => o.current)?.id ?? ""}
-            onChange={(e) => call<Output[]>("set_audio_output", { id: Number(e.target.value) }, outs).then(setOuts, (err) => onNotice(String(err)))}
-            className={`h-6 min-w-0 max-w-48 appearance-none truncate rounded-full px-3 text-[11px] ${field}`}
-          >
-            {outs.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-          </select>
-        )}
+      <div className="flex h-[96px] shrink-0 items-center">
+        {np === undefined ? <p className="flex-1 text-center text-sm text-neutral-400">Loading…</p>
+          : np === null ? <p className="flex-1 px-6 text-center text-sm text-neutral-400">Nothing is playing. Music, Spotify and videos in a browser all show here.</p>
+          : <Player np={np} send={send} setNp={setNp} />}
       </div>
-      {view === "volume" ? <Volumes open={open} grow={grow} onNotice={onNotice} /> : np === undefined ? (
-        <p className="flex flex-1 items-center justify-center text-sm text-neutral-400">Loading…</p>
-      ) : np === null ? (
-        <p className="flex flex-1 items-center justify-center px-6 text-center text-sm text-neutral-400">Nothing is playing. Music, Spotify and videos in a browser all show here.</p>
-      ) : view === "lyrics" ? <Lyrics np={np} seek={(at) => { setNp({ ...np, position: at }); send("seek", at); }} /> : <Player np={np} send={send} setNp={setNp} />}
+      <div className="flex shrink-0 items-center gap-2"><MacVolume open={open} />{toggle("volume", "Each App")}{toggle("lyrics", "Lyrics")}</div>
+      {view === "volume" && <Volumes open={open} grow={grow} onNotice={onNotice} />}
+      {view === "lyrics" && np && <div className="flex min-h-0 flex-1 flex-col"><Lyrics np={np} seek={(at) => { setNp({ ...np, position: at }); send("seek", at); }} /></div>}
     </div>
   );
+}
+
+function MacVolume({ open }: { open: boolean }) {
+  const [mac, setMac] = useState<Mac | null>(null);
+  const touched = useRef(0);
+  // What the Mac says is ignored for a moment after the slider moves, so it does not jump back.
+  useWhile(open, 2000, () => native<Mac>("sound.mac", {}, { level: 0.6, muted: false, device: "MacBook Pro Speakers" }).then((m) => { if (Date.now() - touched.current > 1500) setMac(m); }));
+  // Some outputs, like HDMI screens, have no volume the Mac can set.
+  if (mac?.level == null) return <span className="flex-1 truncate px-1 text-[11px] text-neutral-400">{mac ? "This output sets its own volume." : ""}</span>;
+  const now = mac.muted ? 0 : mac.level;
+  return <><span className="pl-1 text-[12px] text-neutral-300">Volume</span><Slider label="The Mac's volume" value={now} text={`${Math.round(now * 100)}%`} onChange={(level) => { touched.current = Date.now(); setMac({ ...mac, level, muted: level === 0 }); native("sound.set_mac", { level }); }} /></>;
 }
 
 function Player({ np, send, setNp }: { np: NowPlaying; send: (a: string, v?: number) => void; setNp: (n: NowPlaying) => void }) {
@@ -60,7 +65,7 @@ function Player({ np, send, setNp }: { np: NowPlaying; send: (a: string, v?: num
   const at = drag ?? np.position;
   const letGo = () => { if (drag == null) return; setNp({ ...np, position: drag }); send("seek", drag); setDrag(null); };
   return (
-    <div className="flex min-h-0 flex-1 items-center gap-4">
+    <div className="flex min-h-0 min-w-0 flex-1 items-center gap-4">
       <button type="button" aria-label={`Open ${np.app || "the player"}`} onClick={() => call("media_open")} className="size-[92px] shrink-0 overflow-hidden rounded-[16px] bg-white/[0.08] text-3xl text-neutral-400 ring-1 ring-white/[0.14] outline-none ring-inset focus-visible:ring-2 focus-visible:ring-white/70">
         {np.art_url ? <img src={np.art_url} alt="" width={92} height={92} className="size-full object-cover" /> : <span aria-hidden="true">♪</span>}
       </button>
@@ -113,9 +118,10 @@ function Lyrics({ np, seek }: { np: NowPlaying; seek: (at: number) => void }) {
   );
 }
 
-function Volumes({ open, grow, onNotice }: { open: boolean; grow: (px: number) => void; onNotice: (s: string) => void }) {
+function Volumes({ open, grow, onNotice }: { open: boolean; grow: Grow; onNotice: (s: string) => void }) {
   const [apps, setApps] = useState<AppSound[] | null>(null);
-  const [mac, setMac] = useState<Mac | null>(null);
+  const [outs, setOuts] = useState<Output[]>([]);
+  useWhile(open, 5000, () => call<Output[]>("audio_outputs", undefined, sampleOuts).then(setOuts));
   const [bright, setBright] = useState<number | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const touched = useRef(0);
@@ -123,10 +129,9 @@ function Volumes({ open, grow, onNotice }: { open: boolean; grow: (px: number) =
   const calm = (go: () => void) => { if (Date.now() - touched.current > 1500) go(); };
   useWhile(open, 2000, () => {
     native<AppSound[]>("sound.apps", {}, sampleApps).then((a) => calm(() => setApps(a)));
-    native<Mac>("sound.mac", {}, { level: 0.6, muted: false, device: "MacBook Pro Speakers" }).then((m) => calm(() => setMac(m)));
     native<number | null>("bright.get", {}, 0.7).then((b) => calm(() => setBright(b)));
   });
-  useGrow(box, open, `${apps?.length}-${bright == null}-${mac?.level == null}`, grow);
+  useGrow(box, open, `${apps?.length}-${bright == null}-${outs.length > 1}`, grow);
   const before = useRef<Record<string, number>>({});
   const set = (a: AppSound, level: number) => {
     touched.current = Date.now();
@@ -136,7 +141,13 @@ function Volumes({ open, grow, onNotice }: { open: boolean; grow: (px: number) =
   return (
     <div ref={box} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
       <ul className="flex flex-col gap-1">
-        {mac?.level != null && <li className={`${row} h-9`}><span className="w-28 shrink-0 truncate text-[12px]">This Mac</span><Slider label="The Mac's volume" value={mac.muted ? 0 : mac.level} onChange={(level) => { touched.current = Date.now(); setMac({ ...mac, level, muted: level === 0 }); native("sound.set_mac", { level }); }} /><Percent v={mac.muted ? 0 : mac.level} /></li>}
+        {outs.length > 1 && (
+          <li className={`${row} h-9`}><span className="w-28 shrink-0 truncate text-[12px]">Play sound on</span>
+            <select name="audio-output" aria-label="Play sound on" value={outs.find((o) => o.current)?.id ?? ""} onChange={(e) => call<Output[]>("set_audio_output", { id: Number(e.target.value) }, outs).then(setOuts, (err) => onNotice(String(err)))} className={`h-6 min-w-0 flex-1 appearance-none truncate rounded-full px-3 text-[11px] ${field}`}>
+              {outs.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+            </select>
+          </li>
+        )}
         {bright != null && <li className={`${row} h-9`}><span className="w-28 shrink-0 truncate text-[12px]">Brightness</span><Slider label="Screen brightness" value={bright} onChange={(level) => { touched.current = Date.now(); setBright(level); native("bright.set", { level }); }} /><Percent v={bright} /></li>}
         {apps?.map((a) => (
           <li key={a.bundle} className={`${row} h-9`}>
@@ -155,13 +166,27 @@ function Volumes({ open, grow, onNotice }: { open: boolean; grow: (px: number) =
 }
 const Percent = ({ v }: { v: number }) => <span className="w-9 shrink-0 text-right font-mono text-[11px] tabular-nums">{Math.round(v * 100)}%</span>;
 
-/** A short player for the tiles on the Info tab. */
-export function PlayerTile({ open }: { open: boolean }) {
+/** A short player for Home. */
+export function PlayerTile({ open, small, h = 1 }: { open: boolean; small?: boolean; h?: number }) {
   const { np, send, setNp } = useNowPlaying(open);
+  if (h > 1) {
+    const text = <div className="min-w-0"><p className="truncate text-[13px] leading-5 font-semibold" title={np?.title}>{np?.title ?? "Nothing is playing"}</p><p className="truncate text-[11px] text-neutral-300">{np?.artist}</p></div>;
+    const art = (c: string) => (np?.art_url ? <img src={np.art_url} alt="" width={48} height={48} className={`${c} object-cover`} /> : <span aria-hidden="true" className={`${c} flex items-center justify-center bg-white/[0.08] text-xl text-neutral-400`}>♪</span>);
+    return (
+      <div className="flex h-full min-w-0 flex-col gap-1.5 px-3 py-2.5">
+        {h > 2 ? <>{art("min-h-0 w-full flex-1 rounded-[10px]")}{text}</> : small ? text : <div className="flex min-w-0 items-center gap-2.5">{art("size-12 shrink-0 rounded-[10px]")}{text}</div>}
+        <div className="mt-auto flex shrink-0 items-center justify-center gap-1">
+          {np && !small && <Round label="Previous track" onClick={() => send("previous")}><Glyph name="previous" /></Round>}
+          {np && <Round label={np.playing ? "Pause" : "Play"} onClick={() => { setNp({ ...np, playing: !np.playing }); send("playpause"); }}><Glyph name={np.playing ? "pause" : "play"} size={20} /></Round>}
+          {np && <Round label="Next track" onClick={() => send("next")}><Glyph name="next" /></Round>}
+        </div>
+      </div>
+    );
+  }
   return (
-    <div className="flex h-full items-center gap-2.5 px-3">
-      {np?.art_url && <img src={np.art_url} alt="" width={36} height={36} className="size-9 shrink-0 rounded-lg object-cover" />}
-      <div className="min-w-0 flex-1"><p className="truncate text-[13px] font-semibold">{np?.title ?? "Nothing is playing"}</p><p className="truncate text-[11px] text-neutral-300">{np?.artist}</p></div>
+    <div className={`flex h-full items-center px-3 ${small ? "justify-center gap-1" : "gap-2.5"}`}>
+      {!small && np?.art_url && <img src={np.art_url} alt="" width={36} height={36} className="size-9 shrink-0 rounded-lg object-cover" />}
+      {(!small || !np) && <div className="min-w-0 flex-1"><p className="truncate text-[13px] font-semibold">{np?.title ?? "Nothing is playing"}</p><p className="truncate text-[11px] text-neutral-300">{np?.artist}</p></div>}
       {np && <Round label={np.playing ? "Pause" : "Play"} onClick={() => { setNp({ ...np, playing: !np.playing }); send("playpause"); }}><Glyph name={np.playing ? "pause" : "play"} size={18} /></Round>}
       {np && <Round label="Next track" onClick={() => send("next")}><Glyph name="next" /></Round>}
     </div>

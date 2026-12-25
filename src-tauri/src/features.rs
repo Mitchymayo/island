@@ -91,12 +91,12 @@ pub fn shelf_paste(shelf: tauri::State<'_, Shelf>) -> Result<Vec<ShelfItem>, Str
     Ok(shelf_add(files.as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect(), shelf))
 }
 
-/// Opens AirDrop with one item, or with the whole shelf.
+/// Opens AirDrop with some items, or with the whole shelf.
 #[tauri::command(async)]
-pub fn shelf_airdrop(path: Option<String>, shelf: tauri::State<'_, Shelf>) -> Result<(), String> {
+pub fn shelf_airdrop(paths: Option<Vec<String>>, shelf: tauri::State<'_, Shelf>) -> Result<(), String> {
     let list = shelf.0.lock().unwrap().clone();
-    let paths: Vec<String> = list.into_iter().filter(|p| path.as_ref().is_none_or(|one| one == p)).collect();
-    crate::native::run("airdrop", serde_json::json!({ "paths": paths })).map(|_| ())
+    let send: Vec<String> = list.into_iter().filter(|p| paths.as_ref().is_none_or(|some| some.contains(p))).collect();
+    crate::native::run("airdrop", serde_json::json!({ "paths": send })).map(|_| ())
 }
 
 /// Converts a shelf item and puts the copy on the shelf too.
@@ -232,18 +232,35 @@ pub struct PrefsData {
     pub hide_full: bool,
     /// Open on a click only, not when the pointer rests on the notch.
     pub click_only: bool,
+    /// Say when a Claude session on another Mac starts to wait.
+    pub macs: bool,
+    /// Draw a small notch on a screen that has none.
+    pub drawn: bool,
+    /// Suggest names and folders for downloads. Needs Downloads, which macOS asks about once.
+    pub yard: bool,
+    /// Control and Option with a key move the window in front. Needs Accessibility, like the next two.
+    pub snap_keys: bool,
+    /// A window dragged to a screen edge snaps there.
+    pub snap_drag: bool,
+    /// A snapped window that is dragged away gets its old size back.
+    pub snap_restore: bool,
 }
 impl Default for PrefsData {
     fn default() -> Self {
         PrefsData {
             song: false, lyrics_line: false, mic: true, shipyard: true, boardwalk: false, power: true, calls: true, to_shelf: false, notices: false,
-            dictation: false, dictation_option: false, app_grid: true, menu_bar: false, face: false, hide_full: false, click_only: false,
+            dictation: false, dictation_option: false, app_grid: true, menu_bar: false, face: false, hide_full: false, click_only: false, macs: true, drawn: true,
+            yard: false, snap_keys: false, snap_drag: false, snap_restore: false,
         }
     }
 }
 impl PrefsData {
     pub fn dictation_key(&self) -> &'static str {
         if self.dictation_option { "option" } else { "fn" }
+    }
+    /// What the window part should listen to. `ask` brings up macOS's permission question if needed.
+    pub fn snap(&self, ask: bool) -> serde_json::Value {
+        serde_json::json!({ "keys": self.snap_keys, "drag": self.snap_drag, "restore": self.snap_restore, "ask": ask })
     }
     /// The same choices with one of them changed. Nothing if there is no such choice.
     fn with(&self, name: &str, on: bool) -> Option<PrefsData> {
@@ -437,6 +454,8 @@ pub fn set_switch(app: tauri::AppHandle, name: String, on: bool, prefs: tauri::S
                     crate::native::run("grid.enable", key)?;
                     crate::native::grid_shortcut(&app, on);
                 }
+                "yard" => crate::native::run("yard.enable", key).map(|_| ())?,
+                "snap_keys" | "snap_drag" | "snap_restore" => crate::native::run("snap.enable", new.snap(on)).map(|_| ())?,
                 "menu_bar" => crate::native::run("menu.enable", key).map(|_| ())?,
                 "boardwalk" => app.run_on_main_thread(move || boardwalk::set(on)).map_err(|e| e.to_string())?,
                 "face" => signals.set_side(side::FACE, on),
@@ -444,7 +463,7 @@ pub fn set_switch(app: tauri::AppHandle, name: String, on: bool, prefs: tauri::S
                 "song" if !on => signals.set_music(false),
                 _ => {}
             }
-            signals.set_feel(new.hide_full, new.click_only);
+            signals.set_feel(&new);
             *prefs.0.lock().unwrap() = new;
             std::fs::write(prefs_file(), serde_json::to_vec(&new).unwrap_or_default()).map_err(|e| e.to_string())?;
         }
@@ -497,7 +516,7 @@ pub fn start(app: tauri::AppHandle, signals: Arc<Signals>) {
     let saved: PrefsData = std::fs::read(prefs_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     app.manage(Prefs(Mutex::new(saved)));
     signals.set_side(side::FACE, saved.face);
-    signals.set_feel(saved.hide_full, saved.click_only);
+    signals.set_feel(&saved);
     if saved.boardwalk {
         let _ = app.run_on_main_thread(|| boardwalk::set(true));
     }
@@ -508,6 +527,8 @@ pub fn start(app: tauri::AppHandle, signals: Arc<Signals>) {
         };
         crate::mic::start(signals.clone(), on(&app, |p| p.mic));
         crate::filing::start(signals.clone(), on(&app, |p| p.shipyard));
+        let expanded = app.state::<Arc<std::sync::atomic::AtomicBool>>().inner().clone();
+        crate::macs::start(app.clone(), signals.clone(), on(&app, |p| p.macs), move || expanded.load(std::sync::atomic::Ordering::Relaxed));
     }
 
     app.manage(crate::media::Media::default());

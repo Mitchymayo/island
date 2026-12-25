@@ -1,6 +1,6 @@
-//! Shows Shipyard's offer for a new download under the notch. Shipyard writes its offers to a
-//! private folder; a click leaves a request there and Shipyard does the move, so its checks and
-//! its undo list hold. Island never touches the file itself.
+//! Downloads: what to do with each one, on the panel and under the notch. Island's own part
+//! (native/YardDesk.swift) does the sorting, or the Shipyard app while that is open. Both write their
+//! offers to a private folder and take requests there, so the line under the notch works with either.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::actions::home;
 use crate::ask::{Ask, Next};
 use crate::Signals;
+use serde_json::{Value, json};
 
 #[derive(serde::Deserialize, Clone)]
 struct Offer {
@@ -69,7 +70,7 @@ fn send(desk: &Path, action: &str, key: &str, wait: Duration) -> Result<Answer, 
     // Written under a hidden name first, so Shipyard never reads half a request.
     let temp = desk.join("requests").join(format!(".{name}"));
     let body = serde_json::to_vec(&Request { action, key }).map_err(|e| e.to_string())?;
-    std::fs::write(&temp, body).and_then(|()| std::fs::rename(&temp, &request)).map_err(|_| "Shipyard could not be reached".to_string())?;
+    std::fs::write(&temp, body).and_then(|()| std::fs::rename(&temp, &request)).map_err(|_| "That could not be sent".to_string())?;
     let started = Instant::now();
     while started.elapsed() < wait {
         if let Some(a) = std::fs::read(&answer).ok().and_then(|b| serde_json::from_slice::<Answer>(&b).ok()) {
@@ -79,7 +80,58 @@ fn send(desk: &Path, action: &str, key: &str, wait: Duration) -> Result<Answer, 
         thread::sleep(Duration::from_millis(40));
     }
     let _ = std::fs::remove_file(&request);
-    Err("Shipyard did not answer. Check Downloads.".into())
+    Err("No answer yet. Check Downloads.".into())
+}
+
+fn desk() -> PathBuf {
+    home().join("Library/Application Support/Shipyard/notch")
+}
+
+/// What there is to sort. "own": Island sorts. "shipyard": the app does. "off": nobody.
+#[tauri::command(async)]
+pub fn yard() -> Value {
+    let now = crate::native::run("yard.list", json!({})).unwrap_or_else(|_| json!({ "mode": "off" }));
+    if now["mode"] == "own" {
+        return now;
+    }
+    match std::fs::read(desk().join("offers.json")).ok().and_then(|b| serde_json::from_slice::<Offers>(&b).ok()).filter(|o| running(o.pid)) {
+        Some(o) => json!({ "mode": "shipyard", "offers": o.offers.into_iter().take(200).map(|o| [o.key, o.text, o.button]).collect::<Vec<_>>() }),
+        None => now,
+    }
+}
+fn own() -> bool {
+    crate::native::run("yard.list", json!({})).is_ok_and(|v| v["mode"] == "own")
+}
+
+/// Does what was clicked. Gives its line and what to send back to undo it.
+#[tauri::command(async)]
+pub fn yard_do(action: String, key: String) -> Result<Value, String> {
+    if own() {
+        return crate::native::run("yard.do", json!({ "action": action, "key": key }));
+    }
+    if action != "accept" && action != "undo" {
+        return Err("Shipyard is doing the sorting. Use its menu for that.".into());
+    }
+    let a = send(&desk(), &action, &key, WAIT)?;
+    if a.ok { Ok(json!({ "text": a.text, "undo": a.undo })) } else { Err(a.text) }
+}
+
+/// Quits the Shipyard app, so Island can do the sorting.
+#[tauri::command(async)]
+pub fn yard_takeover() -> Result<(), String> {
+    crate::native::run("yard.takeover", json!({})).map(|_| ())
+}
+
+/// Empties the Trash through Finder. The panel asks first: this cannot be undone.
+#[tauri::command(async)]
+pub fn yard_empty() -> Result<(), String> {
+    let out = std::process::Command::new("/usr/bin/osascript").args(["-e", "tell application \"Finder\" to empty the trash"]).output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        let _ = crate::native::run("yard.do", json!({ "action": "scan", "key": "" }));
+        return Ok(());
+    }
+    // -1743: the user said no when macOS asked whether Island may control Finder. -128: Finder's own question was cancelled.
+    Err(if String::from_utf8_lossy(&out.stderr).contains("-1743") { "Allow Island to control Finder under Privacy & Security, Automation." } else { "The Trash was not emptied. It may be empty already." }.into())
 }
 
 fn ask(desk: PathBuf, offer: Offer) -> Ask {
@@ -98,7 +150,7 @@ fn ask(desk: PathBuf, offer: Offer) -> Ask {
 }
 
 pub fn start(signals: Arc<Signals>, on: impl Fn() -> bool + Send + 'static) {
-    let desk = home().join("Library/Application Support/Shipyard/notch");
+    let desk = desk();
     thread::spawn(move || {
         let file = desk.join("offers.json");
         let mut seen = Seen::default();
@@ -112,7 +164,7 @@ pub fn start(signals: Arc<Signals>, on: impl Fn() -> bool + Send + 'static) {
                         let fresh = seen.fresh(offers);
                         // A whole batch would keep the notch busy for a minute, so it gets one line.
                         if on() && fresh.len() > 2 {
-                            signals.peek(format!("{} downloads to sort in Shipyard", fresh.len()));
+                            signals.peek(format!("{} downloads to sort", fresh.len()));
                         } else if on() {
                             fresh.into_iter().for_each(|o| signals.ask(ask(desk.clone(), o)));
                         }

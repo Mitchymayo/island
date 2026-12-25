@@ -23,6 +23,8 @@ public func islStart(_ callback: @escaping @convention(c) (UnsafePointer<CChar>,
         Clipboard.shared.start()
         Power.shared.start()
         Sound.shared.start()
+        Windows.shared.start()
+        YardDesk.shared.start()
     }
 }
 
@@ -34,8 +36,8 @@ public func islCall(_ name: UnsafePointer<CChar>, _ args: UnsafePointer<CChar>) 
     let work = {
         do { reply = ["ok": try run(cmd, input) ?? NSNull()] } catch let e as Fail { reply = ["error": e.text] } catch { reply = ["error": error.localizedDescription] }
     }
-    // Everything here belongs to the main thread.
-    if Thread.isMainThread { work() } else { DispatchQueue.main.sync(execute: work) }
+    // Everything here belongs to the main thread, except sorting downloads, which has its own.
+    if cmd.hasPrefix("yard.") { YardDesk.shared.queue.sync(execute: work) } else if Thread.isMainThread { work() } else { DispatchQueue.main.sync(execute: work) }
     guard let data = try? JSONSerialization.data(withJSONObject: reply), let text = String(data: data, encoding: .utf8) else { return nil }
     return strdup(text)
 }
@@ -60,6 +62,18 @@ private func run(_ cmd: String, _ a: Json) throws -> Any? {
     case "sound.set_mac": Sound.shared.setMac((a["level"] as? NSNumber)?.floatValue ?? 0)
     case "mic.mute": return Sound.shared.muteMic(on)
     case "mic.state": return Sound.shared.micState()
+    case "snap": try Windows.shared.snap(a["action"] as? String ?? "")
+    case "yard.enable": YardDesk.shared.enable(on)
+    case "yard.takeover": YardDesk.shared.takeOver()
+    case "yard.list": return YardDesk.shared.list()
+    case "yard.do": return try YardDesk.shared.act(a["action"] as? String ?? "", a["key"] as? String ?? "")
+    case "snap.enable": try Windows.shared.enable(keys: a["keys"] as? Bool ?? false, drag: a["drag"] as? Bool ?? false, restore: a["restore"] as? Bool ?? false, ask: a["ask"] as? Bool ?? false)
+    case "snap.groups": return Windows.shared.suggested()
+    case "snap.arrange": try Windows.shared.arrange(id, title: a["title"] as? String ?? "")
+    case "snap.back": WindowGroups.putBack()
+    case "screen.covered":
+        let n = { (k: String) in (a[k] as? NSNumber)?.doubleValue ?? 0 }
+        return Windows.covered(x: n("x"), y: n("y"), w: n("w"), h: n("h"))
     case "bright.get": return Bright.get() ?? NSNull()
     case "bright.set": Bright.set((a["level"] as? NSNumber)?.floatValue ?? 0.5)
     case "airdrop": try airdrop(a["paths"] as? [String] ?? [])

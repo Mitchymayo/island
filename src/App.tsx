@@ -1,31 +1,33 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { GlassButton, GlassTabs } from "@/components/liquid-glass";
-import { Switch } from "@/components/liquid-glass/controls/Switch";
+import { GlassButton } from "@/components/liquid-glass";
 import { AgencyTab } from "./agency/Agency";
 import { draggable } from "./vendor/dragout.js";
 import { AnswerCard, ClipTab, Mirror, sampleCards, Sides, type Call, type Card } from "./panel/Extras";
-import { native, Slider } from "./panel/kit";
-import { Music } from "./panel/Player";
-import { Day, EditTiles, loadTiles, tileRows, Tiles, TimerRow, type TileName } from "./panel/Tiles";
+import { Find } from "./panel/Find";
+import { field, native } from "./panel/kit";
+import { Downloads, Macs, SnapRow, useMacs, useYard } from "./panel/Links";
+import { addTab, addTile, catalog, clean, fromOld, added, openOn, placeTab, placeTile, removeTab, removeTile, resizeTile, same, usual, whereIs, withNew, type Item, type Setup, type Tab, type TileId } from "./panel/layout";
+import { Music, type NowPlaying } from "./panel/Player";
+import { Day, EditHome, Minus, Places, Tiles, TileView, TimerRow, type Drawer } from "./panel/Tiles";
+import { autoOpen } from "./Settings";
 
-type Tab = "info" | "dev" | "agency" | "clip" | "music" | "shelf" | "more";
 type Stats = { cpu: number; mem: number; down: number; up: number; disk_free_gb: number; battery_pct: number | null; battery_state: string };
-type Layout = { notch_w: number; notch_h: number; peek_w: number; ask_w: number };
+type Layout = { drawn?: boolean; notch_w: number; notch_h: number; peek_w: number; ask_w: number };
 type Project = { name: string; path: string };
 type Session = { pid: number; name: string; folder: string; status: string; kind: string; id?: string };
 type Activity = { file: string; added: number; removed: number };
 type Usage = { five_hour: number | null; seven_day: number | null; five_hour_resets_at: number | null; seven_day_resets_at: number | null; age_secs: number };
 type ShelfItem = { name: string; path: string; is_dir: boolean };
-const switchesOff = {
+export const switchesOff = {
   login: false, shell_ping: false, usage: false, answers: false, song: false, lyrics_line: false, mic: true, shipyard: true, boardwalk: false, power: true, calls: true, to_shelf: false,
-  notices: false, dictation: false, dictation_option: false, app_grid: true, menu_bar: false, face: false, hide_full: false, click_only: false,
+  notices: false, dictation: false, dictation_option: false, app_grid: true, menu_bar: false, face: false, hide_full: false, click_only: false, macs: true, drawn: true,
+  yard: false, snap_keys: false, snap_drag: false, snap_restore: false,
 };
 export type Switches = typeof switchesOff;
-type NextEvent = { access: "ok" | "ask" | "denied"; title: string | null; start: number | null; has_link: boolean };
-type TabPrefs = { order: Tab[]; hidden: Tab[] };
+export type NextEvent = { access: "ok" | "ask" | "denied"; title: string | null; start: number | null; has_link: boolean };
 type Layout2 = Layout & { wing: number };
 type Port = { pid: number; name: string; port: number; local_only: boolean };
 type Ports = { lights: { name: string; port: number; up: boolean }[]; ports: Port[] };
@@ -34,42 +36,42 @@ type Storage = { total_gb: number; free_gb: number; folders: { name: string; pat
 type Memory = { used_gb: number; total_gb: number; swap_gb: number; apps: { pid: number; name: string; mem_mb: number; count: number }[] };
 type Git = { branch: string; ahead: number; behind: number; changed: number; pr: string | null; run: { name: string; status: string; conclusion: string } | null };
 
-const tabs: { value: Tab; label: string }[] = [
-  { value: "info", label: "Info" },
-  { value: "dev", label: "Dev" },
-  { value: "agency", label: "Agency" },
-  { value: "clip", label: "Clip" },
-  { value: "music", label: "Music" },
-  { value: "shelf", label: "Shelf" },
-  { value: "more", label: "More" },
+const tabs: { value: Tab; label: string; icon: string }[] = [
+  { value: "home", label: "Home", icon: "M3.5 10.5 12 4l8.5 6.500V20h-17z" },
+  { value: "dev", label: "Dev", icon: "M8 7l-5 5 5 5M16 7l5 5-5 5" },
+  { value: "music", label: "Music", icon: "M9 17.500V5.500L19.500 4v12M9 17.500a3 2.300 0 1 1-6 0 3 2.300 0 0 1 6 0zM19.500 16a3 2.300 0 1 1-6 0 3 2.300 0 0 1 6 0z" },
+  { value: "clip", label: "Clip", icon: "M8.500 5H5.500v16h13V5h-3M8.500 3h7v4h-7z" },
+  { value: "shelf", label: "Shelf", icon: "M3 14 6 4.500h12L21 14v5.500H3zM3 14h5.500l1.500 2.500h4l1.500-2.500H21" },
 ];
+const labelOf = (t: Tab) => tabs.find((x) => x.value === t)!.label;
+type DevView = "sessions" | "ports" | "git" | "agency";
+const devViews: { value: DevView; label: string }[] = [{ value: "sessions", label: "Claude" }, { value: "agency", label: "Agency" }, { value: "ports", label: "Ports" }, { value: "git", label: "Git" }];
 
 const inTauri = "__TAURI_INTERNALS__" in window;
 
 /** The first-run walkthrough. Each step shows the real tab with a caption under it. */
-const tour: { tab: Tab; title: string; text: string }[] = [
-  { tab: "info", title: "Welcome to Island", text: "Rest the pointer on the notch, or click it, to open this panel. Control-Option-Space opens it from the keyboard." },
-  { tab: "info", title: "Info", text: "Your Mac at a glance, the next event and a timer. Edit swaps the tiles: weather, network, batteries, Claude limits, music." },
-  { tab: "dev", title: "Dev", text: "Pick a project, then open Terminal or Claude in it. See Claude sessions, listening ports and git status below." },
-  { tab: "agency", title: "Agency", text: "Hand one prompt to up to 8 Claude sessions at once and watch each one work. The one waving needs you. Click it to open it." },
-  { tab: "clip", title: "Clip", text: "What you copied: text, links, colors, pictures and files. Click one to copy it again, or pin it. Notes is a page that saves itself." },
-  { tab: "music", title: "Music", text: "Whatever is playing, in any app or browser, with synced lyrics. Volume gives each app its own slider." },
+const tour: { tab: Tab; dev?: DevView; edit?: boolean; title: string; text: string }[] = [
+  { tab: "home", title: "Welcome to Island", text: "Rest the pointer on the notch, or click it, to open this panel. Control-Option-Space opens it from the keyboard." },
+  { tab: "home", title: "Home", text: "Your Mac, music, next event, timer and tools, as tiles. The magnifying glass finds anything else." },
+  { tab: "home", edit: true, title: "Make it yours", text: "The pencil changes it. Drag to move, press − to remove, + to add. Undo and Reset bring things back." },
+  { tab: "dev", dev: "sessions", title: "Dev", text: "Pick a project, then open Terminal or Claude in it. Ports and Git are here too." },
+  { tab: "dev", dev: "agency", title: "Agency", text: "Hand one prompt to up to 8 Claude sessions at once. The one waving needs you. Click it to open it." },
+  { tab: "music", title: "Music", text: "Whatever is playing, in any app or browser. Lyrics and a slider for each app open under it." },
+  { tab: "clip", title: "Clip", text: "What you copied. Click one to copy it again, pin it, or press × to remove it. Notes saves itself." },
   { tab: "shelf", title: "Shelf", text: "Drag files up to the notch to hold them here, then drag them out anywhere. Convert or AirDrop them from here." },
-  { tab: "more", title: "More", text: "Tools: quick note, grab text, speed test, prompter, mirror. Settings holds the switches, and most new ones start off." },
-  { tab: "info", title: "Under the notch", text: "While closed, short lines appear under the notch: a finished timer, a waiting Claude session, an upcoming event. Option-click the notch to move Island aside for a minute." },
+  { tab: "home", title: "Under the notch", text: "While closed, short lines appear there: a finished timer, a waiting Claude, an event. The sliders icon opens Settings." },
 ];
 
-function loadTabPrefs(): TabPrefs {
-  const all = tabs.map((t) => t.value);
-  try {
-    const saved = JSON.parse(localStorage.getItem("island.tabs") ?? "{}") as Partial<TabPrefs>;
-    const order = (saved.order ?? []).filter((t) => all.includes(t));
-    // A tab added by an update goes to its usual place, not to the end.
-    all.forEach((t, i) => { if (!order.includes(t)) order.splice(Math.min(i, order.length), 0, t); });
-    return { order, hidden: (saved.hidden ?? []).filter((t) => all.includes(t) && t !== "more") };
-  } catch {
-    return { order: all, hidden: [] };
-  }
+function loadSetup(): Setup {
+  const read = (key: string) => { try { return JSON.parse(localStorage.getItem(key) ?? "null"); } catch { return null; } };
+  const saved = read("island.setup");
+  const had = Number(localStorage.getItem("island.added") ?? 0);
+  localStorage.setItem("island.added", String(added.length));
+  const now = saved ? clean(saved) : read("island.tiles") || read("island.tabs") ? fromOld(read("island.tiles"), read("island.tabs")) : null;
+  if (!now) return usual;
+  const all = withNew(now, had);
+  localStorage.setItem("island.setup", JSON.stringify(all));
+  return all;
 }
 /** Calls the Rust side. In a plain browser it resolves with the sample value instead. */
 /** The web demo: the same panel in a browser, on sample data, with a drawn notch to hover. */
@@ -137,11 +139,39 @@ export default function App() {
     document.addEventListener("pointerdown", away);
     return () => { window.removeEventListener("resize", fit); document.removeEventListener("pointerdown", away); };
   }, []);
-  const [tab, setTabRaw] = useState<Tab>(() => (tabs.some((t) => t.value === localStorage.getItem("island.tab")) ? (localStorage.getItem("island.tab") as Tab) : "info"));
-  const setTab = useCallback((t: Tab) => { setTabRaw(t); localStorage.setItem("island.tab", t); }, []);
-  const [tabPrefs, setTabPrefsRaw] = useState(loadTabPrefs);
-  const setTabPrefs = useCallback((p: TabPrefs) => { setTabPrefsRaw(p); localStorage.setItem("island.tabs", JSON.stringify(p)); }, []);
-  const shownTabs = tabPrefs.order.filter((t) => !tabPrefs.hidden.includes(t)).map((t) => tabs.find((x) => x.value === t)!);
+  const [tab, setTabRaw] = useState<Tab>(() => whereIs(localStorage.getItem("island.tab") ?? "")?.tab ?? "home");
+  const [dev, setDevRaw] = useState<DevView>(() => devViews.find((v) => v.value === localStorage.getItem("island.dev"))?.value ?? (localStorage.getItem("island.tab") === "agency" ? "agency" : "sessions"));
+  const setDev = useCallback((v: DevView) => { setDevRaw(v); localStorage.setItem("island.dev", v); }, []);
+  const [find, setFind] = useState(false);
+  // A tab picked by hand, a link or a drop wins over the one Island would open on.
+  const pickedAt = useRef(0);
+  const setTab = useCallback((t: Tab) => { pickedAt.current = Date.now(); setFind(false); setTabRaw(t); localStorage.setItem("island.tab", t); }, []);
+
+  // What stands where. Every change can be undone, Reset included.
+  const typingIn = useRef(false);
+  const [setup, setSetupRaw] = useState(loadSetup);
+  const [past, setPast] = useState<Setup[]>([]);
+  const [edit, setEdit] = useState(false);
+  const [sel, setSel] = useState<string | null>(null);
+  const [said, setSaid] = useState("");
+  const keep = (next: Setup) => { setSetupRaw(next); localStorage.setItem("island.setup", JSON.stringify(next)); };
+  const change = (next: Setup, say = "", step = true) => { if (same(next, setup)) return; if (step) setPast([...past.slice(-49), setup]); keep(next); setSaid(say); };
+  const undo = () => { const last = past.at(-1); if (!last) return; setPast(past.slice(0, -1)); keep(last); setSel(null); setSaid("Undone"); };
+  const remove = (key: string) => {
+    const [kind, id] = key.split(":");
+    if (id === "home") return;
+    change(kind === "tab" ? removeTab(setup, id as Tab) : removeTile(setup, id as TileId), "Removed. Undo brings it back.");
+    setSel(null);
+  };
+  const move = (by: number) => {
+    const [kind, id] = (sel ?? "").split(":");
+    if (kind === "tab") change(placeTab(setup, id as Tab, setup.tabs.indexOf(id as Tab) + by));
+    if (kind === "tile") change(placeTile(setup, id as TileId, setup.home.findIndex((x) => x.id === id) + by));
+  };
+  const startEdit = (t?: TileId) => { setTab("home"); setSel(t ? `tile:${t}` : null); setSaid(""); setEdit(true); };
+  // A removed tab still opens when something needs it, like a drop on the Shelf. It stays in the row only that long.
+  const shownTabs = (setup.tabs.includes(tab) || edit ? setup.tabs : [...setup.tabs, tab]).map((t) => tabs.find((x) => x.value === t)!);
+  const goneTabs = setup.gone.map((t) => tabs.find((x) => x.value === t)!);
   const [wings, setWings] = useState<[number, boolean]>([0, false]);
   const [mirror, setMirror] = useState(false);
   const [onCall, setOnCall] = useState<Call | null>(null);
@@ -151,7 +181,20 @@ export default function App() {
   const card = cards.find((c) => !later.includes(c.id));
   // Extra panel height a long list asked for. The native glass grows by the same amount.
   const [extra, setExtra] = useState(0);
-  const grow = useCallback((px: number) => { setExtra(px); call("set_panel_extra", { px }); }, []);
+  // Each view says how much more room it needs. The largest wins, so one that leaves never takes another's room.
+  const needs = useRef(new Map<string, number>());
+  const grow = useCallback<Grow>((px, who) => {
+    if (px) needs.current.set(who, px); else needs.current.delete(who);
+    setExtra(Math.max(0, ...needs.current.values()));
+  }, []);
+  const islandRef = useRef<HTMLDivElement>(null);
+  const wasExtra = useRef(0);
+  useLayoutEffect(() => {
+    // The glass draws back a little faster than it grows.
+    islandRef.current?.style.setProperty("--ms", extra < wasExtra.current ? "370ms" : "465ms");
+    wasExtra.current = extra;
+    call("set_panel_extra", { px: extra });
+  }, [extra]);
   const [prompt, setPrompt] = useState<string | null>(null);
   // The walkthrough shows once. `tourAuto` plays it by itself (the demo launch).
   const [tourStep, setTourStep] = useState<number | null>(() => (inTauri && localStorage.getItem("island.tour") !== "1" ? 0 : null));
@@ -159,7 +202,9 @@ export default function App() {
   const endTour = useCallback(() => {
     localStorage.setItem("island.tour", "1");
     setTourStep(null);
-    setTourAuto((auto) => { if (auto) call("set_pinned", { on: false }); return false; });
+    setEdit(false);
+    setTourAuto(false);
+    call("set_pinned", { on: false });
   }, []);
   useEffect(() => {
     if (new URLSearchParams(location.search).has("tour")) setTourStep(0);
@@ -167,12 +212,16 @@ export default function App() {
   }, []);
   useEffect(() => {
     if (tourStep == null) return;
-    setTabRaw(tour[tourStep].tab);
+    const step = tour[tourStep];
+    setTabRaw(step.tab);
+    setFind(false);
+    setSel(null);
+    if (step.dev) setDevRaw(step.dev);
+    setEdit(!!step.edit);
     if (!tourAuto || !open) return;
     const id = setTimeout(() => (tourStep + 1 < tour.length ? setTourStep(tourStep + 1) : endTour()), 6500);
     return () => clearTimeout(id);
   }, [tourStep, tourAuto, open, endTour]);
-  const islandRef = useRef<HTMLDivElement>(null);
   const [stats, setStats] = useState<Stats | null>(inTauri ? null : sample.stats);
   const [layout, setLayout] = useState<Layout2>({ notch_w: 190, notch_h: 32, peek_w: 300, ask_w: 400, wing: 64 });
   const [peek, setPeek] = useState<[string, number | null] | null>(null);
@@ -185,8 +234,8 @@ export default function App() {
   const [held, setHeld] = useState(false);
   const heldRef = useRef(held);
   heldRef.current = held;
-  // While files are dragged over the panel: which half the pointer is on.
-  const [dropSide, setDropSide] = useState<"shelf" | "claude" | null>(null);
+  // While files are dragged over the panel: which third the pointer is on.
+  const [dropSide, setDropSide] = useState<"shelf" | "airdrop" | "claude" | null>(null);
   const [shelfVersion, setShelfVersion] = useState(0);
   const [notice, setNotice] = useState("");
 
@@ -208,18 +257,22 @@ export default function App() {
       listen<{ name: string; fraction: number; count: number } | null>("island-download", (e) => setDownload(e.payload)),
       listen<boolean>("island-held", (e) => setHeld(e.payload)),
       listen("island-layout", readLayout),
+      listen<boolean>("island-drawn", (e) => setLayout((l) => ({ ...l, drawn: e.payload }))),
       listen<Call | null>("island-call", (e) => setOnCall(e.payload)),
       listen<Card[]>("island-cards", (e) => setCards(e.payload)),
       listen("island-shelf", () => setShelfVersion((v) => v + 1)),
-      listen<string>("island-tab", (e) => tabs.some((t) => t.value === e.payload) && setTab(e.payload as Tab)),
+      listen<string>("island-tab", (e) => { const to = whereIs(e.payload); if (!to) return; setEdit(false); if (to.dev) setDev(to.dev); setTab(to.tab); }),
+      listen<boolean>("island-auto", (e) => localStorage.setItem("island.auto", e.payload ? "1" : "0")),
+      listen("island-tour", () => { setTourStep(0); invoke("set_pinned", { on: true }); }),
       listen<[number, boolean]>("island-wings", (e) => setWings(e.payload)),
       listen("island-focus", () => setTimeout(() => islandRef.current?.querySelector<HTMLElement>("button, [tabindex]")?.focus(), 80)),
       getCurrentWebview().onDragDropEvent(async (e) => {
         const p = e.payload;
         if (p.type === "leave") return setDropSide(null);
-        const side = p.position.x / window.devicePixelRatio > window.innerWidth / 2 ? "claude" : "shelf";
+        const side = (["shelf", "airdrop", "claude"] as const)[Math.max(0, Math.min(2, Math.floor((p.position.x / window.devicePixelRatio / window.innerWidth) * 3)))];
         if (p.type !== "drop") return setDropSide(side);
         setDropSide(null);
+        setEdit(false);
         if (side === "claude" && p.paths.length === 1 && (await invoke<boolean>("is_dir", { path: p.paths[0] }))) {
           setTab("dev");
           invoke("launch_claude", { dir: p.paths[0] }).catch((err) => setNotice(String(err)));
@@ -227,6 +280,7 @@ export default function App() {
           await invoke("shelf_add", { paths: p.paths });
           setShelfVersion((v) => v + 1);
           setTab("shelf");
+          if (side === "airdrop") invoke("shelf_airdrop", { paths: p.paths }).catch((err) => setNotice(String(err)));
           if (side === "claude") setNotice("Claude opens in one folder at a time, so these went to the shelf.");
         }
       }),
@@ -240,6 +294,27 @@ export default function App() {
     return () => clearTimeout(id);
   }, [notice]);
 
+  // Each time the panel opens it goes to what is happening, unless it was only just closed.
+  const happening = useRef({ waiting: false, call: false, music: false, busy: false });
+  happening.current = { waiting: attention, call: !!onCall, music: wings[1], busy: tourStep != null };
+  const closedAt = useRef(0);
+  const wasOpen = useRef(open);
+  useEffect(() => {
+    if (!open) { if (wasOpen.current) closedAt.current = Date.now(); wasOpen.current = false; setEdit(false); setFind(false); return; }
+    wasOpen.current = true;
+    const now = happening.current, from = Date.now();
+    // A removed tab is not where the panel opens, unless something just asked for it.
+    if (from - pickedAt.current > 1500) setTabRaw((t) => (setupRef.current.tabs.includes(t) ? t : "home"));
+    if (!inTauri || !autoOpen() || now.busy || from - pickedAt.current < 1500 || from - closedAt.current < 10000) return;
+    const to = openOn(setupRef.current, now);
+    if (now.waiting && to === "dev") setDevRaw("sessions");
+    setTabRaw(to);
+    // With the song line switched off, Island has to ask whether something is playing.
+    if (to === "home" && !now.call) call<NowPlaying | null>("media_state").then((m) => { if (m?.playing && pickedAt.current < from && Date.now() - from < 700) setTabRaw(openOn(setupRef.current, { ...now, music: true })); }, () => {});
+  }, [open]);
+  // Working in the panel counts as choosing where to be.
+  const touch = () => { pickedAt.current = Date.now(); };
+
   // The camera never stays on behind a closed panel.
   useEffect(() => { if (!open) setMirror(false); }, [open]);
 
@@ -250,17 +325,39 @@ export default function App() {
     return () => { call("set_held", { on: false }); call("set_pinned", { on: false }); };
   }, [asking]);
 
+  const setupRef = useRef(setup);
+  setupRef.current = setup;
   const shownRef = useRef(shownTabs);
   shownRef.current = shownTabs;
-  // A hidden tab cannot stay selected.
-  useEffect(() => {
-    if (!shownTabs.some((t) => t.value === tab)) setTab(shownTabs[0].value);
-  }, [shownTabs, tab, setTab]);
+  // While editing: arrows move what is selected, Delete removes it, Command-Z undoes, Escape finishes.
+  const editKey = useRef<(e: KeyboardEvent) => boolean>(() => false);
+  editKey.current = (e) => {
+    if (!edit || card || (e.target as HTMLElement).matches?.("input, textarea, select")) return false;
+    const by = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
+    const tile = setup.home.find((x) => `tile:${x.id}` === sel);
+    if (by && e.shiftKey && tile) {
+      const [w, h] = e.key === "ArrowLeft" || e.key === "ArrowRight" ? [tile.w + by, tile.h] : [tile.w, tile.h + by];
+      const next = resizeTile(setup, tile.id, w, h), now = next.home.find((x) => x.id === tile.id)!;
+      change(next, `${now.w} wide, ${now.h} tall`);
+    } else if (by && sel) move(by);
+    else if ((e.key === "Backspace" || e.key === "Delete") && sel) {
+      // The next tile takes the focus, so the keyboard stays where it was.
+      const at = setup.home.findIndex((x) => `tile:${x.id}` === sel);
+      remove(sel);
+      if (at >= 0) requestAnimationFrame(() => { const left = document.querySelectorAll<HTMLElement>(".tile-edit > button[aria-pressed]"); left[Math.min(at, left.length - 1)]?.focus(); });
+    } else if (e.metaKey && e.key === "z") undo();
+    else if (e.key === "Escape") setEdit(false);
+    else return false;
+    return true;
+  };
 
-  // Keyboard: Escape lets the panel close, Command-1 to 7 pick a tab.
+  // Keyboard: Escape lets the panel close, Command-F searches, Command-1 to 5 pick a tab.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (editKey.current(e)) return e.preventDefault();
+      if (e.metaKey && e.key === "f") { e.preventDefault(); setEdit(false); setFind(true); return; }
       if (e.key === "Escape") {
+        setFind(false);
         (document.activeElement as HTMLElement | null)?.blur();
         setPrompt(null);
         setMirror(false);
@@ -268,11 +365,12 @@ export default function App() {
         call("set_held", { on: false });
       } else if (e.metaKey && e.key >= "1" && e.key <= String(shownRef.current.length)) {
         e.preventDefault();
+        setEdit(false);
         setTab(shownRef.current[Number(e.key) - 1].value);
       }
     };
     // A text field in use keeps the panel open even if the pointer drifts away.
-    const typing = (e: FocusEvent) => (e.target as HTMLElement).matches?.("input, textarea") && call("set_pinned", { on: e.type === "focusin" });
+    const typing = (e: FocusEvent) => { if (!(e.target as HTMLElement).matches?.("input, textarea")) return; typingIn.current = e.type === "focusin"; call("set_pinned", { on: typingIn.current }); };
     window.addEventListener("keydown", onKey);
     window.addEventListener("focusin", typing);
     window.addEventListener("focusout", typing);
@@ -283,7 +381,7 @@ export default function App() {
   // natural-scrolling setting to these numbers.
   const swipe = useRef({ sum: 0, at: 0 });
   const onWheel = (e: React.WheelEvent) => {
-    if (prompt != null || mirror || card || (e.target as Element).closest(".slider") || Math.abs(e.deltaX) < Math.abs(e.deltaY) * 1.5) return;
+    if (prompt != null || mirror || card || edit || find || (e.target as Element).closest(".slider") || Math.abs(e.deltaX) < Math.abs(e.deltaY) * 1.5) return;
     const now = performance.now();
     if (now - swipe.current.at < 420) return;
     swipe.current.sum += e.deltaX;
@@ -293,6 +391,58 @@ export default function App() {
     if (i >= 0 && i < shownTabs.length) setTab(shownTabs[i].value);
   };
 
+  // The tools, for their tiles on Home and for search.
+  const [awake, setAwake] = useState(false);
+  const [drawer, setDrawer] = useState<Drawer>(null);
+  const [detail, setDetail] = useState<false | "cpu" | "mem" | "disk" | "day" | "macs" | "yard">(false);
+  const testing = useRef(false);
+  useEffect(() => { if (open) call<boolean>("keep_awake_on", undefined, false).then(setAwake); else { setDrawer(null); setDetail(false); } }, [open]);
+  const fail = (e: unknown) => setNotice(String(e));
+  const tool = (t: TileId) => {
+    setNotice("");
+    switch (t) {
+      case "awake": setAwake(!awake); call<boolean>("set_keep_awake", { on: !awake }, !awake).then((on) => { setAwake(on); }, (e) => { setAwake(awake); fail(e); }); break;
+      case "grab": setNotice("Drag a box around the text or QR code."); call("grab_text").catch(fail); break;
+      case "shot": call("screenshot").catch(fail); break;
+      case "dark": call("toggle_dark_mode").catch(fail); break;
+      case "apps": native("grid.toggle").catch(fail); break;
+      case "mirror": call("set_pinned", { on: true }); setMirror(true); break;
+      case "speed":
+        if (testing.current) break;
+        testing.current = true;
+        setNotice("Testing the connection, about 15 seconds…");
+        call<string>("speed_test", undefined, "Down 412 Mbps, up 38 Mbps").then(setNotice, fail).finally(() => { testing.current = false; });
+        break;
+      case "prompter":
+        native<string | null>("clip.text", {}, "This is sample prompter text. Copy your script, then press Prompter. It scrolls here, right under the camera, so you can read it while looking at the lens.").then((text) => {
+          if (!text) return setNotice("Copy your script first, then press Prompter.");
+          call("set_pinned", { on: true });
+          setPrompt(text);
+        }, fail);
+        break;
+      // Not tools: these open on Home.
+      case "timer": case "note": setTab("home"); setDetail(false); setDrawer(t); break;
+      case "weather": case "world": setTab("home"); setDetail(false); setDrawer("city"); break;
+      case "cpu": case "mem": case "disk": case "macs": case "yard": setTab("home"); setDetail(t); break;
+      case "next": setTab("home"); setDetail("day"); break;
+      case "windows": setTab("home"); setDetail(false); setDrawer("windows"); break;
+      case "music": setTab("music"); break;
+      case "usage": setDev("sessions"); setTab("dev"); break;
+      default: change(addTile(setup, t)); setTab("home");
+    }
+  };
+  const openSettings = (page?: string) => { if (inTauri) call("open_settings", { page: page ?? null }).catch(fail); else window.open(`?settings=${page ?? ""}`); };
+  const [shelfCount, setShelfCount] = useState(0);
+  useEffect(() => { if (open) call<ShelfItem[]>("shelf_list", undefined, sample.shelf).then((l) => setShelfCount(l.length)); }, [open, shelfVersion]);
+  const [muted, setMuted] = useState(false);
+  useEffect(() => setMuted(false), [onCall?.bundle]);
+
+  // A text box that goes away while it has the keyboard may not say so. Without this the panel would stay open.
+  useEffect(() => {
+    if (!typingIn.current || document.activeElement?.matches("input, textarea")) return;
+    typingIn.current = false;
+    if (!mirror && prompt == null && tourStep == null) call("set_pinned", { on: false });
+  });
   const covered = prompt != null || !!card || mirror;
   const top = Math.max(layout.notch_h, 28);
 
@@ -344,6 +494,8 @@ export default function App() {
           <p className="demo-hint" data-show={!open}>Rest the pointer on the notch, or tap it</p>
         </>
       )}
+      {/* A screen without a notch gets a drawn one, so there is something to see and point at. */}
+      {inTauri && <div className="drawn" data-show={!!layout.drawn} aria-hidden="true" style={{ width: layout.notch_w }} />}
       {/* One line under the notch while the panel is closed. */}
       <div className="peek" data-show={!open && !!peek && !ask} style={{ width: layout.peek_w - 28 }} aria-live="polite">
         <span className="min-w-0 truncate">{peek?.[0]}</span>
@@ -364,7 +516,7 @@ export default function App() {
 
       <Sides bits={wings[0]} music={wings[1]} hidden={open || !!peek || !!ask} wing={layout.wing} notch={layout.notch_w} height={top} attention={attention} call={onCall} />
 
-      <div className="island" data-open={open} data-held={held} inert={!open} ref={islandRef} onWheel={onWheel} onPointerEnter={demo ? () => clearTimeout(demoTimer.current) : undefined} onPointerLeave={demo ? (e) => e.pointerType === "mouse" && demoSoon(false, 300) : undefined} style={{ "--extra": `${extra}px` } as React.CSSProperties}>
+      <div className="island" data-open={open} data-held={held} inert={!open} ref={islandRef} onWheel={onWheel} onPointerDownCapture={touch} onPointerEnter={demo ? () => clearTimeout(demoTimer.current) : undefined} onPointerLeave={demo ? (e) => e.pointerType === "mouse" && demoSoon(false, 300) : undefined} style={{ "--extra": `${extra}px` } as React.CSSProperties}>
         {prompt != null ? (
           <Prompter text={prompt} onDone={() => { setPrompt(null); call("set_pinned", { on: false }); }} />
         ) : card ? (
@@ -375,21 +527,69 @@ export default function App() {
         <div className={covered ? "hidden" : "island-body flex flex-col gap-3"}>
           {!covered && <>
           {cards.length > 0 && <button type="button" onClick={() => setLater([])} className="-mb-1.5 rounded-full bg-white px-3 py-0.5 text-center text-[11px] font-medium text-black outline-none [text-shadow:none] focus-visible:ring-2 focus-visible:ring-white/70">Claude is still waiting for {cards.length === 1 ? "an answer" : `${cards.length} answers`}</button>}
-          <div className="flex justify-center">
-            <GlassTabs key={shownTabs.map((t) => t.value).join()} aria-label="Panel" size="sm" value={tab} onValueChange={setTab} options={shownTabs} />
-          </div>
-          {notice && <p className="-my-1.5 truncate px-1 text-center text-[11px] text-neutral-200" aria-live="polite">{notice}</p>}
+          <nav aria-label="Island" className={`flex shrink-0 items-center px-1 ${edit ? "gap-2.5" : "gap-1"}`}>
+            {shownTabs.map((t) => {
+              const on = edit ? sel === `tab:${t.value}` : !find && tab === t.value;
+              return (
+                <span key={t.value} className="relative">
+                  <button
+                    type="button" aria-label={t.value === "shelf" && shelfCount ? `Shelf, items: ${shelfCount}` : t.label} title={edit ? `${t.label}: ◀ ▶ move it` : t.label} aria-current={on && !edit ? "page" : undefined} aria-pressed={edit ? on : undefined}
+                    onClick={() => (edit ? setSel(`tab:${t.value}`) : setTab(t.value))}
+                    className={`flex h-[30px] items-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-white/70 ${edit ? "ring-1 ring-white/[0.2] ring-inset" : ""} ${on ? "bg-white text-black [text-shadow:none]" : "text-neutral-200 hover:bg-white/[0.13] hover:text-white"}`}
+                  >
+                    <NavIcon d={t.icon} />
+                    {on && !edit && <span>{t.label}</span>}
+                    {t.value === "shelf" && shelfCount > 0 && !edit && <span className="text-[11px] tabular-nums">{shelfCount}</span>}
+                  </button>
+                  {edit && t.value !== "home" && <Minus name={`the ${t.label} tab`} onClick={() => remove(`tab:${t.value}`)} />}
+                </span>
+              );
+            })}
+            <span className="flex-1" />
+            <NavButton label="Search" on={find} onClick={() => { setEdit(false); setFind(!find); }} d="M10.500 4a6.500 6.500 0 1 0 0 13 6.500 6.500 0 0 0 0-13M15.500 15.500 20.500 20.500" />
+            <NavButton label={edit ? "Done" : "Customize"} on={edit} onClick={() => (edit ? setEdit(false) : startEdit())} d="M4 20l1-4.500L16 4.500l3.500 3.500L8.500 19z" />
+            <NavButton label="Settings" onClick={() => openSettings()} d="M3 7.500h9M17.500 7.500H21M15 4.500v6M3 16.500h3.500M12 16.500h9M9 13.500v6" />
+          </nav>
+          {/* Floats over the bottom edge, so a message never moves what is under the pointer. */}
+          <p className="notice" data-show={!!notice} aria-live="polite">{notice}</p>
 
-          {tab === "info" && <Info open={open} stats={stats} grow={grow} />}
-          {tab === "dev" && <Dev open={open} grow={grow} />}
+          {onCall && !edit && !find && (
+            <div className="-my-1 flex h-9 shrink-0 items-center gap-2 rounded-[14px] bg-white/[0.07] pr-1 pl-3 text-[12px] ring-1 ring-white/[0.14] ring-inset">
+              <span className="min-w-0 flex-1 truncate">On a call{onCall.name && <span className="text-neutral-300"> in {onCall.name}</span>}</span>
+              <Pill onClick={() => native("mic.mute", { on: !muted }).then(() => setMuted(!muted), fail)}>{muted ? "Unmute" : "Mute"}</Pill>
+              <Pill onClick={() => call("call_open").catch(fail)}>Open</Pill>
+            </div>
+          )}
+          {find && <Find open={open} grow={grow} setup={setup} tabs={tabs} acts={{
+            tab: (t) => { if (setup.gone.includes(t)) change(addTab(setup, t)); setTab(t); },
+            tool: (t) => { setFind(false); tool(t); },
+            add: (t) => { change(addTile(setup, t)); setNotice(`${catalogName(t)} is on Home.`); },
+            remove: (t) => { change(removeTile(setup, t)); setNotice(`${catalogName(t)} is off Home.`); },
+            settings: openSettings,
+          }} />}
+          {tab === "home" && !find && (
+            <Home
+              open={open} stats={stats} grow={grow} squeeze={`${!!onCall}-${attention}`} setup={setup} awake={awake} detail={detail} setDetail={setDetail} drawer={drawer} setDrawer={setDrawer} onNotice={setNotice} onTool={tool} onEdit={startEdit}
+              editor={edit && ((view) => <EditHome view={view} items={setup.home} gone={goneTabs} sel={sel} said={said} canUndo={past.length > 0} canReset={!same(setup, usual)} acts={{
+                select: setSel, move, remove, undo,
+                place: (id, to, first) => change(placeTile(setup, id, to), "", first),
+                size: (id, w, h, first) => change(resizeTile(setup, id, w, h), `${w} wide, ${h} tall`, first),
+                addTile: (id) => { change(addTile(setup, id)); setSel(`tile:${id}`); },
+                addTab: (t) => { change(addTab(setup, t)); setSel(`tab:${t}`); },
+                reset: () => { change(usual, "Back to how it came. Undo brings yours back."); setSel(null); },
+                done: () => setEdit(false),
+              }} />)}
+            />
+          )}
+          {tab === "dev" && !find && <div className="-my-1 px-1"><Seg label="Developer view" value={dev} onChange={setDev} options={devViews} /></div>}
+          {tab === "dev" && !find && dev !== "agency" && <Dev open={open} grow={grow} view={dev} />}
           </>}
           {/* Kept while other tabs or a question show, so a rewrite or launch under way is not lost. */}
-          <AgencyTab open={open && tab === "agency" && !covered} grow={grow} />
+          <AgencyTab open={open && tab === "dev" && dev === "agency" && !covered && !find} grow={grow} />
           {!covered && <>
-          {tab === "clip" && <ClipTab open={open} grow={grow} onNotice={setNotice} />}
-          {tab === "music" && <Music open={open} grow={grow} onNotice={setNotice} />}
-          {tab === "shelf" && <Shelf version={shelfVersion} onNotice={setNotice} />}
-          {tab === "more" && <More open={open} grow={grow} onMirror={() => { call("set_pinned", { on: true }); setMirror(true); }} onPrompt={setPrompt} onTour={() => setTourStep(0)} tabPrefs={tabPrefs} setTabPrefs={setTabPrefs} />}
+          {tab === "clip" && !find && <ClipTab open={open} grow={grow} onNotice={setNotice} />}
+          {tab === "music" && !find && <Music open={open} grow={grow} onNotice={setNotice} />}
+          {tab === "shelf" && !find && <ShelfTab open={open} grow={grow} version={shelfVersion} onNotice={setNotice} onCount={setShelfCount} />}
           </>}
         </div>
 
@@ -411,13 +611,24 @@ export default function App() {
 
         {dropSide && (
           <div className="drop-zones" aria-hidden="true">
-            <div data-on={dropSide === "shelf"}>Hold on the shelf</div>
+            <div data-on={dropSide === "shelf"}>Keep on the Shelf</div>
+            <div data-on={dropSide === "airdrop"}>AirDrop</div>
             <div data-on={dropSide === "claude"}>Open folder in Claude</div>
           </div>
         )}
       </div>
     </div>
   );
+}
+
+/** Puts the cursor in a box that just appeared, without the page scrolling to it. */
+export const focusStill = (el: HTMLInputElement | null) => el?.focus({ preventScroll: true });
+const catalogName = (t: TileId) => catalog[t].name;
+function NavIcon({ d }: { d: string }) {
+  return <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
+}
+function NavButton({ label, d, on, onClick }: { label: string; d: string; on?: boolean; onClick: () => void }) {
+  return <button type="button" aria-label={label} title={label} aria-pressed={on} onClick={onClick} className={`flex h-[30px] items-center rounded-full px-2 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-white/70 ${on ? "bg-white text-black [text-shadow:none]" : "text-neutral-200 hover:bg-white/[0.13] hover:text-white"}`}><NavIcon d={d} /></button>;
 }
 
 /** Runs `fn` now and then on a timer, only while `on` is true. */
@@ -467,26 +678,27 @@ export function Seg<T extends string>({ value, onChange, options, label }: { val
 /** The most the panel may grow, matching MAX_EXTRA on the Rust side. */
 const MAX_EXTRA = 400;
 
+/** Asks for extra panel height, by name. 0 gives it back. */
+export type Grow = (px: number, who: string) => void;
 /**
  * Grows the panel so a scrolling box fits its content without scrolling, up to MAX_EXTRA,
  * and gives the room back on leaving. `ref` is the scrolling box; its children are the content.
  */
-export function useGrow(ref: React.RefObject<HTMLElement | null>, active: boolean, dep: unknown, grow: (px: number) => void) {
-  const asked = useRef(0);
+export function useGrow(ref: React.RefObject<HTMLElement | null>, active: boolean, dep: unknown, grow: Grow) {
+  const who = useId();
   useLayoutEffect(() => {
     const el = ref.current;
     const island = el?.closest<HTMLElement>(".island");
     if (!active || !el || !island) {
-      if (asked.current) grow((asked.current = 0));
+      grow(0, who);
       return;
     }
     const content = Array.from(el.children).reduce((sum, c) => sum + (c as HTMLElement).offsetHeight, 0);
     // The box's height when the panel is at its usual size, whatever size it is right now.
     const usual = el.clientHeight - (island.offsetHeight - PANEL_H);
-    const need = Math.round(Math.min(MAX_EXTRA, Math.max(0, content - usual)));
-    if (need !== asked.current) grow((asked.current = need));
-  }, [ref, active, dep, grow]);
-  useEffect(() => () => { if (asked.current) grow((asked.current = 0)); }, [grow]);
+    grow(Math.round(Math.min(MAX_EXTRA, Math.max(0, content - usual))), who);
+  }, [ref, active, dep, grow, who]);
+  useEffect(() => () => grow(0, who), [grow, who]);
 }
 const PANEL_H = 252;
 
@@ -498,23 +710,24 @@ export const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s 
 
 const size = (mb: number) => (mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`);
 
-function Info({ open, stats, grow }: { open: boolean; stats: Stats | null; grow: (px: number) => void }) {
+type HomeProps = {
+  open: boolean; stats: Stats | null; grow: Grow; squeeze: string; setup: Setup; awake: boolean; editor: false | ((view: (x: Item) => ReactNode) => ReactNode);
+  detail: false | "cpu" | "mem" | "disk" | "day" | "macs" | "yard"; setDetail: (d: HomeProps["detail"]) => void; drawer: Drawer; setDrawer: (d: Drawer) => void;
+  onNotice: (s: string) => void; onTool: (t: TileId) => void; onEdit: (t: TileId) => void;
+};
+function Home({ open, stats, grow, squeeze, setup, awake, editor, detail: showApps, setDetail: setShowApps, drawer, setDrawer, onNotice, onTool, onEdit }: HomeProps) {
   const listBox = useRef<HTMLDivElement>(null);
   const [memory, setMemory] = useState<Memory | null>(null);
-  const [now, setNow] = useState(() => new Date());
   const [left, setLeft] = useState<number | null>(null);
-  // The clock and the timer readout only tick while the panel is open.
+  // The timer readout only ticks while the panel is open.
   useWhile(open, 1000, () => {
-    setNow(new Date());
     call<number | null>("timer_remaining", undefined, null).then(setLeft);
   });
   const start = (min: number, label: string) => call<number>("timer_start", { secs: min * 60, label }, min * 60).then(setLeft);
-  const [tiles, setTiles] = useState(loadTiles);
-  const [draft, setDraft] = useState<TileName[] | null>(null);
-  const [day, setDay] = useState(false);
+  const [text, setText] = useState("");
+  const home = useRef<HTMLDivElement>(null);
   const [event, setEvent] = useState<NextEvent | null>(null);
   useWhile(open, 30000, () => call<NextEvent>("next_event", undefined, sample.event).then(setEvent));
-  const [showApps, setShowApps] = useState<false | "cpu" | "mem" | "disk">(false);
   const [storage, setStorage] = useState<Storage | null>(null);
   const rescan = useRef(false);
   const [apps, setApps] = useState<TopApp[]>([]);
@@ -530,17 +743,37 @@ function Info({ open, stats, grow }: { open: boolean; stats: Stats | null; grow:
   });
   useGrow(listBox, open && (showApps === "mem" || showApps === "disk"), showApps === "disk" ? storage : memory, grow);
 
-  // Extra rows of tiles make the panel taller by as much as they need.
-  const rows = tileRows(draft ?? tiles);
-  const room = day ? 90 : draft ? 90 + Math.max(0, rows - 1) * 52 : (Math.max(1, rows) - 1) * 64;
-  useEffect(() => {
-    if (!open || showApps || !room) return;
-    grow(room);
-    return () => grow(0);
-  }, [open, showApps, room, grow]);
+  const [macs, setMacs] = useMacs(open);
+  const [yard, readYard] = useYard(open);
 
-  if (day) return <Day open={open} onBack={() => setDay(false)} />;
-  if (draft) return <EditTiles tiles={draft} onChange={setDraft} onDone={(keep) => { if (keep) { setTiles(draft); localStorage.setItem("island.tiles", JSON.stringify(draft)); } setDraft(null); }} />;
+  // Home and its editor take the height they need.
+  useGrow(home, open && !showApps, `${JSON.stringify(setup)}-${!!editor}-${drawer}-${squeeze}`, grow);
+  useEffect(() => {
+    if (!open || showApps !== "day") return;
+    grow(90, "day");
+    return () => grow(0, "day");
+  }, [open, showApps, grow]);
+
+  // A row opened or closed above the tiles: they slide from where they were, in step with the glass.
+  const tilesBox = useRef<HTMLDivElement>(null);
+  const tilesAt = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const el = tilesBox.current;
+    const at = el?.offsetTop ?? null, from = tilesAt.current;
+    tilesAt.current = at;
+    if (!el || at == null || from == null || from === at || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    el.animate([{ transform: `translateY(${from - at}px)` }, { transform: "none" }], { duration: at > from ? 465 : 370, delay: 12, fill: "backwards", easing: getComputedStyle(document.documentElement).getPropertyValue("--spring").trim() || "ease-out" });
+  });
+  const cancel = () => call("timer_cancel").then(() => setLeft(null));
+  const data = { open, stats, event, left, awake, macs, yard };
+  if (editor) {
+    const off = () => {};
+    const acts = { detail: off, notice: off, day: off, drawer: off, tool: off, edit: off, start: off, cancel: off };
+    return <div ref={home} className="-mt-1.5 min-h-0 flex-1 overflow-y-auto overscroll-contain">{editor((x) => <TileView item={x} {...data} acts={acts} />)}</div>;
+  }
+  if (showApps === "macs") return <Macs open={open} grow={grow} macs={macs} setMacs={setMacs} onBack={() => setShowApps(false)} />;
+  if (showApps === "yard") return <Downloads open={open} grow={grow} yard={yard} read={readYard} onBack={() => setShowApps(false)} />;
+  if (showApps === "day") return <Day open={open} onBack={() => setShowApps(false)} />;
 
   if (showApps === "disk") {
     const most = storage?.folders[0]?.gb || 1;
@@ -637,44 +870,34 @@ function Info({ open, stats, grow }: { open: boolean; stats: Stats | null; grow:
     );
   }
 
+  const toggle = (d: Drawer) => setDrawer(drawer === d ? null : d);
+  const save = () => { if (text.trim()) call<string>("quick_note", { text }, "sample.md").then((f) => { setText(""); setDrawer(null); onNotice(`Saved to ${f}`); }, (e) => onNotice(String(e))); };
+  const has = (t: TileId) => setup.home.some((x) => x.id === t);
   return (
-    <div className="-mt-1 flex min-h-0 flex-1 flex-col gap-2">
-      <div className="flex items-baseline justify-between px-1 font-mono text-[13px] text-neutral-200 tabular-nums">
-        <span>{clockFmt.format(now)}</span>
-        <span>
-          {stats?.battery_pct != null && <span className="mr-3 text-neutral-300">{batteryText(stats)}</span>}
-          {dateFmt.format(now)}
-          <button type="button" aria-label="Edit the tiles" onClick={() => setDraft(tiles)} className="ml-3 rounded font-sans text-[11px] text-neutral-300 outline-none hover:text-white focus-visible:ring-2 focus-visible:ring-white/70">Edit</button>
-        </span>
+    <div ref={home} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div className="flex flex-col gap-2 px-1 pb-0.5">
+        {drawer && <div key={drawer} className="drawer">
+        {drawer === "timer" && <TimerRow left={left == null ? null : left >= 3600 ? `${Math.floor(left / 3600)}:${mmss(left % 3600).padStart(5, "0")}` : mmss(left)} start={start} cancel={cancel} />}
+        {drawer === "windows" && <SnapRow onNotice={onNotice} onClose={() => setDrawer(null)} />}
+        {drawer === "city" && <Places weather={has("weather") || !has("world")} world={has("world")} onDone={() => setDrawer(null)} />}
+        {drawer === "note" && (
+          <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); save(); }}>
+            <input type="text" name="quick-note" aria-label="Quick note" placeholder="Quick note, then Return…" autoComplete="off" ref={focusStill} value={text} onChange={(e) => setText(e.target.value)} className={`h-7 min-w-0 flex-1 rounded-full px-3.5 text-[12px] ${field}`} />
+            <Pill wide onClick={save}>Save</Pill>
+            <Pill onClick={() => setDrawer(null)}>Close</Pill>
+          </form>
+        )}
+        </div>}
+        <div ref={tilesBox}><Tiles {...data} items={setup.home} acts={{ start, cancel, detail: setShowApps, notice: onNotice, day: () => setShowApps("day"), drawer: toggle, tool: onTool, edit: onEdit }} /></div>
+        {!setup.home.length && <p className="px-6 py-10 text-center text-sm text-neutral-300">Home is empty. Press the pencil to add tiles.</p>}
       </div>
-      <Tiles open={open} stats={stats} tiles={tiles} onOpen={setShowApps} />
-      {event && event.access !== "denied" && (
-        <div className="flex h-6 items-center gap-2 px-1 text-[12px] text-neutral-300">
-          <span className="shrink-0">Next</span>
-          {event.access === "ask" ? (
-            <>
-              <span className="mr-auto min-w-0 truncate text-neutral-400">Your next calendar event can show here.</span>
-              <Pill onClick={() => { call("calendar_ask"); setTimeout(() => call<NextEvent>("next_event", undefined, sample.event).then(setEvent), 4000); }}>Allow</Pill>
-            </>
-          ) : event.title && event.start ? (
-            <>
-              <span className="shrink-0 font-mono text-white tabular-nums">{eventTime(event.start, now)}</span>
-              <button type="button" title="Show today and tomorrow" onClick={() => setDay(true)} className="mr-auto min-w-0 truncate rounded text-left text-neutral-100 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-white/70">{event.title} ›</button>
-              {event.has_link && <Pill onClick={() => call("join_event")}>Join</Pill>}
-            </>
-          ) : (
-            <span className="mr-auto text-neutral-400">Nothing in the next two days.</span>
-          )}
-        </div>
-      )}
-      <TimerRow left={left == null ? null : left >= 3600 ? `${Math.floor(left / 3600)}:${mmss(left % 3600).padStart(5, "0")}` : mmss(left)} start={start} cancel={() => call("timer_cancel").then(() => setLeft(null))} />
     </div>
   );
 }
 
 // Stopping or quitting something takes two presses of the same button within 4 seconds.
 let armed = { key: "", until: 0 };
-function confirmThen(key: string, say: (s: string) => void, question: string, go: () => void) {
+export function confirmThen(key: string, say: (s: string) => void, question: string, go: () => void) {
   if (armed.key === key && armed.until > Date.now()) {
     armed = { key: "", until: 0 };
     say("");
@@ -686,24 +909,8 @@ function confirmThen(key: string, say: (s: string) => void, question: string, go
   }
 }
 
-const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
-/** "now", "in 12 min", a time for later today, or a weekday and time. */
-function eventTime(start: number, now: Date) {
-  const mins = Math.round((start * 1000 - now.getTime()) / 60000);
-  if (mins <= 0) return "now";
-  if (mins < 60) return `in ${mins} min`;
-  const d = new Date(start * 1000);
-  return d.toDateString() === now.toDateString() ? timeFmt.format(d) : dayFmt.format(d);
-}
-
-function batteryText(s: Stats) {
-  const mark = s.battery_state === "charging" ? " charging" : s.battery_state === "battery" ? "" : " plugged in";
-  return `${s.battery_pct}%${mark}`;
-}
-
 /** Pick a project folder, open a terminal or Claude Code in it, and see running sessions. */
-function Dev({ open, grow }: { open: boolean; grow: (px: number) => void }) {
+function Dev({ open, grow, view }: { open: boolean; grow: Grow; view: "sessions" | "ports" | "git" }) {
   const portsBox = useRef<HTMLDivElement>(null);
   const sessionsBox = useRef<HTMLDivElement>(null);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -712,7 +919,6 @@ function Dev({ open, grow }: { open: boolean; grow: (px: number) => void }) {
   const [usage, setUsage] = useState<Usage | null>(null);
   const [edits, setEdits] = useState<Record<string, Activity>>({});
   const [error, setError] = useState("");
-  const [view, setView] = useState<"sessions" | "ports" | "git">(() => (localStorage.getItem("island.dev") as "sessions") || "sessions");
   const [ports, setPorts] = useState<Ports | null>(null);
   const [git, setGit] = useState<Git | null | undefined>(undefined);
 
@@ -729,6 +935,7 @@ function Dev({ open, grow }: { open: boolean; grow: (px: number) => void }) {
     if (v === "ports") call<Ports>("ports", undefined, sample.ports).then(setPorts);
   };
   useWhile(open, 5000, () => refresh(view));
+  useEffect(() => { setError(""); if (open) refresh(view); }, [view]);
   // Git and CI are read when the Git view opens or the folder changes, not on a timer.
   useEffect(() => {
     call("set_project", { dir: dir || null });
@@ -736,7 +943,6 @@ function Dev({ open, grow }: { open: boolean; grow: (px: number) => void }) {
     setGit(undefined);
     call<Git | null>("git_state", { dir: dir || null }, sample.git).then(setGit, (e) => { setGit(null); setError(String(e)); });
   }, [open, view, dir]);
-  const pick = (v: typeof view) => { setView(v); setError(""); refresh(v); localStorage.setItem("island.dev", v); };
 
   const run = (cmd: string, args: Record<string, unknown>) => {
     setError("");
@@ -761,10 +967,7 @@ function Dev({ open, grow }: { open: boolean; grow: (px: number) => void }) {
         <GlassButton size="sm" onClick={() => run("launch_claude", { dir: dir || null })}>Claude</GlassButton>
       </div>
 
-      <div className="flex items-center justify-between">
-        <Seg label="Developer view" value={view} onChange={pick} options={[{ value: "sessions", label: "Claude" }, { value: "ports", label: "Ports" }, { value: "git", label: "Git" }]} />
-        <span className="min-w-0 truncate pl-2 text-[11px] text-neutral-200" aria-live="polite">{error}</span>
-      </div>
+      {error && <p className="truncate px-1 text-[11px] text-neutral-200" role="alert" title={error}>{error}</p>}
 
       {view === "ports" && (
         <div className="flex min-h-0 flex-1 flex-col gap-1.5">
@@ -785,7 +988,7 @@ function Dev({ open, grow }: { open: boolean; grow: (px: number) => void }) {
               <li key={`${p.pid}-${p.port}`} className={rowClass}>
                 <span className="w-12 shrink-0 font-mono text-[12px] tabular-nums">{p.port}</span>
                 <span className="min-w-0 flex-1 truncate text-[12px]" translate="no">{p.name}</span>
-                <span className="shrink-0 text-[10px] text-neutral-400">{p.local_only ? "this Mac only" : "network"}</span>
+                <span className="shrink-0 text-[11px] text-neutral-300">{p.local_only ? "this Mac only" : "network"}</span>
                 <Pill label={`Stop ${p.name} on port ${p.port}`} onClick={() => confirmThen(`stop-${p.pid}`, setError, `Press Stop again to stop ${p.name}`, () => call("stop_port", { pid: p.pid }).then(() => call<Ports>("ports", undefined, sample.ports).then(setPorts), (e) => setError(String(e))))}>Stop</Pill>
               </li>
             ))}
@@ -830,7 +1033,7 @@ function Dev({ open, grow }: { open: boolean; grow: (px: number) => void }) {
                 className="flex w-full items-center gap-2.5 rounded-[14px] bg-white/[0.07] px-3 py-1.5 text-left ring-1 ring-white/[0.12] outline-none ring-inset transition-colors hover:bg-white/[0.14] focus-visible:ring-2 focus-visible:ring-white/70"
               >
                 <StatusDot status={s.status} />
-                <span className="min-w-0 flex-1 truncate text-[13px]">{s.name || s.folder || "Session"}{s.id && edits[s.id] && <span className="block truncate font-mono text-[10px] text-neutral-300" translate="no">{edits[s.id].file} +{edits[s.id].added} −{edits[s.id].removed}</span>}</span>
+                <span className="min-w-0 flex-1 truncate text-[13px]">{s.name || s.folder || "Session"}{s.id && edits[s.id] && <span className="block truncate font-mono text-[11px] text-neutral-300" translate="no">{edits[s.id].file} +{edits[s.id].added} −{edits[s.id].removed}</span>}</span>
                 <span className="max-w-24 shrink-0 truncate font-mono text-[11px] text-neutral-300">{s.folder}</span>
                 <span className="w-12 shrink-0 text-right text-[11px] text-neutral-300">{s.status}</span>
               </button>
@@ -863,20 +1066,43 @@ function StatusDot({ status }: { status: string }) {
   return <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${busy ? "status-busy bg-white" : waiting ? "ring-[1.5px] ring-white ring-inset" : "bg-white/35"}`} />;
 }
 
-function Shelf({ version, onNotice }: { version: number; onNotice: (s: string) => void }) {
+/** Files held at the notch, and what to do with the ones in Downloads. */
+function ShelfTab({ open, grow, version, ...rest }: { open: boolean; grow: Grow; version: number; onNotice: (s: string) => void; onCount: (n: number) => void }) {
+  const [view, setView] = useState<"files" | "yard">("files");
+  const [yard, readYard] = useYard(open);
+  const seen = useRef(version);
+  // Something was just dropped on the notch: show it.
+  useEffect(() => { if (seen.current !== version) { seen.current = version; setView("files"); } }, [version]);
+  const n = yard?.offers?.length ?? 0;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-1.5">
+      <Seg label="Shelf" value={view} onChange={setView} options={[{ value: "files", label: "Files" }, { value: "yard", label: n ? `Shipyard ${n}` : "Shipyard" }]} />
+      {view === "files" ? <Shelf version={version} {...rest} /> : <Downloads open={open} grow={grow} yard={yard} read={readYard} />}
+    </div>
+  );
+}
+
+function Shelf({ version, onNotice, onCount }: { version: number; onNotice: (s: string) => void; onCount: (n: number) => void }) {
   const [items, setItems] = useState<ShelfItem[]>([]);
   useEffect(() => {
     call<ShelfItem[]>("shelf_list", undefined, sample.shelf).then(setItems);
   }, [version]);
-  const act = (cmd: string, args?: Record<string, unknown>) => call<ShelfItem[]>(cmd, args, items).then((r) => Array.isArray(r) && setItems(r), (e) => onNotice(String(e)));
+  // What the last Remove or Clear took off, so Undo can put it back.
+  const [taken, setTaken] = useState<string[]>([]);
+  useEffect(() => onCount(items.length), [items, onCount]);
+  const act = (cmd: string, args?: Record<string, unknown>) => {
+    const after = cmd === "shelf_clear" ? [] : cmd === "shelf_remove" ? items.filter((i) => i.path !== args?.path) : items;
+    call<ShelfItem[]>(cmd, args, after).then((r) => { if (!Array.isArray(r)) return; setTaken(items.filter((i) => !r.some((x) => x.path === i.path)).map((i) => i.path)); setItems(r); }, (e) => onNotice(String(e)));
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2 px-1">
       <div className="flex items-center justify-between text-[11px] text-neutral-300">
-        <span>{items.length ? "Drag an item out to use it. ⋯ converts it." : ""}</span>
+        <span>{taken.length > 0 ? "Removed. The file itself stays." : items.length ? "Drag one out to use it." : ""}</span>
         <span className="flex gap-1">
+          {taken.length > 0 && <Pill label="Put back what was removed" onClick={() => call<ShelfItem[]>("shelf_add", { paths: taken }, sample.shelf).then((r) => { setItems(r); setTaken([]); }, (e) => onNotice(String(e)))}>Undo</Pill>}
           <Pill label="Put the clipboard on the shelf" onClick={() => act("shelf_paste")}>Paste</Pill>
-          {items.length > 0 && <Pill label="AirDrop everything on the shelf" onClick={() => call("shelf_airdrop", { path: null }).catch((e) => onNotice(String(e)))}>AirDrop</Pill>}
+          {items.length > 0 && <Pill label="AirDrop everything on the shelf" onClick={() => call("shelf_airdrop", { paths: null }).catch((e) => onNotice(String(e)))}>AirDrop</Pill>}
           {items.length > 0 && <Pill onClick={() => act("shelf_clear")}>Clear</Pill>}
         </span>
       </div>
@@ -903,7 +1129,7 @@ function ShelfRow({ item, act, onNotice }: { item: ShelfItem; act: (cmd: string,
       {into ? (
         <span className="flex min-w-0 flex-1 flex-wrap gap-1">
           {into.map((t) => <Pill key={t} label={`Convert ${item.name} to ${t}`} onClick={() => { setInto(null); act("shelf_convert", { path: item.path, to: t }); }}>{t}</Pill>)}
-          <Pill label={`AirDrop ${item.name}`} onClick={() => { setInto(null); call("shelf_airdrop", { path: item.path }).catch((e) => onNotice(String(e))); }}>AirDrop</Pill>
+          <Pill label={`AirDrop ${item.name}`} onClick={() => { setInto(null); call("shelf_airdrop", { paths: [item.path] }).catch((e) => onNotice(String(e))); }}>AirDrop</Pill>
         </span>
       ) : <button type="button" title="Show in Finder" onClick={() => call("reveal", { path: item.path }).catch((e) => onNotice(String(e)))} className="min-w-0 flex-1 truncate rounded text-left text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-white/70">
         {item.is_dir ? "▸ " : ""}{item.name}
@@ -916,185 +1142,7 @@ function ShelfRow({ item, act, onNotice }: { item: ShelfItem; act: (cmd: string,
 }
 
 /** How long the panel waits after the pointer leaves, in milliseconds. */
-const closeDelay = () => Number(localStorage.getItem("island.close")) || 300;
-
-/** The settings, in groups: the name, the label and what is said after switching it on. */
-const groups: [string, [keyof Switches, string, string][]][] = [
-  ["Claude", [
-    ["answers", "Answer from the notch", "Added hooks to Claude Code's settings. New sessions ask here and in the terminal."],
-    ["usage", "Claude usage", "Added a status line to Claude Code. Limits appear after its next reply."],
-    ["shell_ping", "Command pings", "Added one line to your .zshrc. Open a new terminal window to start."],
-    ["face", "Face by the notch", "It watches the pointer, thinks while Claude works and looks up when Claude waits."],
-  ]],
-  ["Lines under the notch", [
-    ["power", "Power and headphones", "Charging, a low battery, headphones and a nearly full disk get a line."],
-    ["notices", "Other apps' notifications", "Notifications show under the notch, with an Open button, instead of in the corner."],
-    ["song", "Song by the notch", "A new song gets a line, and small bars move while it plays."],
-    ["lyrics_line", "Lyrics under the notch", "The words come from lrclib.net, which gets the song's title, artist and length."],
-    ["mic", "Offer the Mac's mic", "When headphones take over the mic, a line under the notch offers the Mac's own."],
-    ["shipyard", "Shipyard offers", "New downloads show Shipyard's suggestion under the notch, with a button to file them."],
-  ]],
-  ["Extras", [
-    ["calls", "Call timer", "A call shows how long it has been going."],
-    ["to_shelf", "Catch new files", "Downloads and screenshots land on the shelf. macOS asks once about each folder."],
-    ["dictation", "Hold Fn to dictate", "Hold the key, talk, let go. The text is typed where you were. It stays on this Mac."],
-    ["dictation_option", "Use right Option instead", "Dictation now uses the right Option key."],
-    ["app_grid", "Apps on ⇧⌘Space", "Shift-Command-Space shows every app."],
-    ["menu_bar", "Menu bar item", "The Mac's numbers and controls are in the menu bar too."],
-  ]],
-  ["Island", [
-    ["login", "Start at login", "Island will start the next time you log in."],
-    ["hide_full", "Hide in full screen", "Island stays out of sight while an app fills the screen."],
-    ["click_only", "Open on click only", "Resting the pointer on the notch no longer opens the panel."],
-  ]],
-];
-
-const moreViews = [{ value: "tools" as const, label: "Tools" }, { value: "settings" as const, label: "Settings" }, { value: "tabs" as const, label: "Tabs" }];
-
-function More({ open, grow, onMirror, onPrompt, onTour, tabPrefs, setTabPrefs }: { open: boolean; grow: (px: number) => void; onMirror: () => void; onPrompt: (text: string) => void; onTour: () => void; tabPrefs: TabPrefs; setTabPrefs: (p: TabPrefs) => void }) {
-  const [view, setView] = useState<"tools" | "settings" | "tabs">("tools");
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [awake, setAwake] = useState(false);
-  const [sw, setSw] = useState<Switches>(switchesOff);
-  const [note, setNote] = useState("");
-  const [delay, setDelay] = useState(closeDelay);
-  const list = useRef<HTMLDivElement>(null);
-  useGrow(list, open && view === "settings", view, grow);
-
-  useEffect(() => {
-    call<boolean>("keep_awake_on", undefined, false).then(setAwake);
-    call<Switches>("switches", undefined, sample.switches).then(setSw);
-  }, []);
-
-  const flip = (name: keyof Switches, on: boolean, done: string) => {
-    setNote("");
-    setSw((s) => ({ ...s, [name]: on }));
-    call<Switches>("set_switch", { name, on }, { ...sw, [name]: on }).then(
-      (s) => { setSw(s); setNote(on ? done : ""); },
-      (e) => { setSw((s) => ({ ...s, [name]: !on })); setNote(String(e)); },
-    );
-  };
-  const act = (cmd: string) => {
-    setNote("");
-    call(cmd).catch((e) => setNote(String(e)));
-  };
-  const row = { size: "sm", theme: "dark", color: "#8e8e93" } as const;
-
-  const saveNote = () => call<string>("quick_note", { text }, "sample.md").then((f) => { setText(""); setNote(`Saved to ${f}`); }, (e) => setNote(String(e)));
-  const startPrompter = () =>
-    native<string | null>("clip.text", {}, "This is sample prompter text. Copy your script, then press Prompter. It scrolls here, right under the camera, so you can read it while looking at the lens.").then((t) =>
-      t ? (call("set_pinned", { on: true }), onPrompt(t)) : setNote("Copy your script first, then press Prompter."),
-    );
-
-  if (view === "tabs") {
-    const move = (t: Tab, by: number) => {
-      const order = [...tabPrefs.order];
-      const i = order.indexOf(t);
-      if (i + by < 0 || i + by >= order.length) return;
-      [order[i], order[i + by]] = [order[i + by], order[i]];
-      setTabPrefs({ ...tabPrefs, order });
-    };
-    return (
-      <div className="flex min-h-0 flex-1 flex-col gap-1.5 px-1">
-        <Seg label="More" value={view} onChange={setView} options={moreViews} />
-        <ul className="grid min-h-0 flex-1 grid-cols-2 content-start gap-x-3 gap-y-1 overflow-y-auto overscroll-contain">
-          {tabPrefs.order.map((t) => {
-            const name = tabs.find((x) => x.value === t)!.label;
-            const hidden = tabPrefs.hidden.includes(t);
-            return (
-              <li key={t} className="flex items-center gap-1 text-[12px]">
-                <label className={`flex min-w-0 flex-1 items-center gap-2 ${t === "more" ? "text-neutral-400" : ""}`}>
-                  <input
-                    type="checkbox"
-                    name={`show-${t}`}
-                    className="size-3.5 accent-neutral-300"
-                    checked={!hidden}
-                    disabled={t === "more"}
-                    onChange={(e) => setTabPrefs({ ...tabPrefs, hidden: e.target.checked ? tabPrefs.hidden.filter((h) => h !== t) : [...tabPrefs.hidden, t] })}
-                  />
-                  {name}
-                </label>
-                <Pill label={`Move ${name} earlier`} onClick={() => move(t, -1)}>◀</Pill>
-                <Pill label={`Move ${name} later`} onClick={() => move(t, 1)}>▶</Pill>
-              </li>
-            );
-          })}
-        </ul>
-      </div>
-    );
-  }
-
-  if (view === "tools") {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col gap-2 px-1">
-        <div className="flex items-center justify-between">
-          <Seg label="More" value={view} onChange={setView} options={moreViews} />
-        </div>
-        <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); saveNote(); }}>
-          <input
-            type="text"
-            name="quick-note"
-            aria-label="Quick note"
-            placeholder="Quick note, then Return…"
-            autoComplete="off"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            className="h-7 min-w-0 flex-1 rounded-full bg-white/[0.08] px-3.5 text-[12px] text-white ring-1 ring-white/[0.14] outline-none ring-inset placeholder:text-neutral-400 focus-visible:ring-2 focus-visible:ring-white/60"
-          />
-          <Pill wide onClick={saveNote}>Save</Pill>
-        </form>
-        <div className="flex items-center gap-2">
-          <Pill wide onClick={() => { setNote("Drag a box around the text or QR code."); call("grab_text").catch((e) => setNote(String(e))); }}>Grab Text</Pill>
-          <Pill wide onClick={() => { if (busy) return; setBusy(true); setNote("Testing, about 15 seconds…"); call<string>("speed_test", undefined, "Down 412 Mbps, up 38 Mbps").then(setNote, (e) => setNote(String(e))).finally(() => setBusy(false)); }}>Speed Test</Pill>
-          <Pill wide onClick={startPrompter}>Prompter</Pill>
-          <Pill wide onClick={onMirror}>Mirror</Pill>
-        </div>
-        <div className="flex items-center gap-2">
-          <Pill wide onClick={() => act("toggle_dark_mode")}>Light / Dark</Pill>
-          <Pill wide onClick={() => act("screenshot")}>Screenshot</Pill>
-          <Pill wide label="Show every app" onClick={() => native("grid.toggle").catch((e) => setNote(String(e)))}>Apps</Pill>
-          <button
-            type="button"
-            aria-pressed={awake}
-            onClick={() => { const on = !awake; setAwake(on); call<boolean>("set_keep_awake", { on }, on).then(setAwake, () => setAwake(false)); }}
-            className={`h-7 shrink-0 rounded-full px-3.5 text-[12px] ring-1 outline-none ring-inset transition-colors focus-visible:ring-2 focus-visible:ring-white/70 ${awake ? "bg-white text-black ring-white" : "bg-white/[0.09] text-white ring-white/[0.16] hover:bg-white/[0.18]"}`}
-          >
-            Keep Awake {awake ? "On" : "Off"}
-          </button>
-        </div>
-        <p className="min-h-4 text-[11px] text-neutral-200" aria-live="polite">{note}</p>
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2 px-1">
-      <div className="flex items-center justify-between">
-        <Seg label="More" value={view} onChange={setView} options={moreViews} />
-        <span className="flex gap-2">
-          <Pill wide onClick={onTour}>Walkthrough</Pill>
-          <Pill wide onClick={() => act("quit")}>Quit Island</Pill>
-        </span>
-      </div>
-      <div ref={list} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        {groups.map(([name, items]) => (
-          <section key={name} className="pb-2">
-            <h2 className="pb-1 text-[11px] font-semibold text-neutral-300">{name}</h2>
-            <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
-              {items.map(([key, label, done]) => <Switch key={key} {...row} checked={sw[key]} label={label} onChange={(on) => flip(key, on, done)} />)}
-            </div>
-          </section>
-        ))}
-        <label className="flex items-center gap-3 pb-1 text-[12px]">Close after
-          <Slider label="Time before the panel closes" value={delay} min={100} max={2000} step={100} text={`${delay / 1000} seconds`} onChange={(ms) => { setDelay(ms); localStorage.setItem("island.close", String(ms)); call("set_close_delay", { ms }); }} />
-          <span className="w-10 text-right font-mono text-[11px] tabular-nums">{delay / 1000} s</span>
-        </label>
-      </div>
-      <p className="min-h-4 truncate text-[11px] text-neutral-200" aria-live="polite" title={note}>{note}</p>
-    </div>
-  );
-}
+export const closeDelay = () => Number(localStorage.getItem("island.close")) || 300;
 
 /** Scrolls copied text right under the camera, for reading while looking at the lens. */
 function Prompter({ text, onDone }: { text: string; onDone: () => void }) {

@@ -7,6 +7,9 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "test": "node --test tests/*.test.ts && npm run test:windows && npm run test:downloads",
+    "test:downloads": "D=\"${TMPDIR:-/tmp}\"; N=src-tauri/native; swiftc $N/Rules.swift tests/downloads/rules/main.swift -o \"$D/island-rules\" && \"$D/island-rules\" && swiftc $N/Rules.swift $N/Extract.swift $N/Same.swift $N/Yard.swift $N/Notch.swift tests/downloads/yard/main.swift -o \"$D/island-yard\" && \"$D/island-yard\"",
+    "test:windows": "swiftc src-tauri/native/Layout.swift src-tauri/native/Similar.swift tests/windows/main.swift -o \"${TMPDIR:-/tmp}/island-layout-check\" && \"${TMPDIR:-/tmp}/island-layout-check\"",
     "tauri": "tauri"
   },
   "dependencies": {

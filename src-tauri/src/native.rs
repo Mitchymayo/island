@@ -56,6 +56,28 @@ pub fn native(name: String, args: Option<Value>) -> Result<Value, String> {
     run(&name, args.unwrap_or(json!({})))
 }
 
+/// Moves the window you were using.
+#[tauri::command(async)]
+pub fn window_snap(action: String) -> Result<(), String> {
+    run("snap", json!({ "action": action })).map(|_| ())
+}
+
+/// Windows that look like they belong together, and whether the last group can go back.
+#[tauri::command(async)]
+pub fn window_groups() -> Result<Value, String> {
+    run("snap.groups", json!({}))
+}
+
+/// Lays a group out side by side, or puts the last one back when no group is given.
+#[tauri::command(async)]
+pub fn window_arrange(group: Option<usize>, title: String) -> Result<(), String> {
+    match group {
+        Some(id) => run("snap.arrange", json!({ "id": id, "title": title })),
+        None => run("snap.back", json!({})),
+    }
+    .map(|_| ())
+}
+
 extern "C" fn event(name: *const c_char, body: *const c_char) {
     let (name, body) = unsafe { (CStr::from_ptr(name).to_string_lossy(), CStr::from_ptr(body).to_string_lossy()) };
     let Some(app) = APP.get() else { return };
@@ -65,6 +87,7 @@ extern "C" fn event(name: *const c_char, body: *const c_char) {
     let level = v.get("level").and_then(|x| x.as_u64()).unwrap_or(0);
     let prefs = || *app.state::<crate::features::Prefs>().0.lock().unwrap();
     match name.as_ref() {
+        "snap.note" => app.state::<Arc<Signals>>().peek(text("text")),
         "power" if prefs().power => {
             let on = v["plugged"].as_bool().unwrap_or(false);
             signals.peek_bar(if on { format!("Charging · {level}%") } else { format!("On battery · {level}%") }, level as f32 / 100.0);
@@ -192,6 +215,8 @@ pub fn start(app: tauri::AppHandle) {
     thread::spawn(move || {
         grid_shortcut(&app, p.app_grid);
         let _ = run("grid.enable", json!({ "on": p.app_grid }));
+        let _ = run("snap.enable", p.snap(false));
+        let _ = run("yard.enable", json!({ "on": p.yard }));
         for (on, name) in [(p.menu_bar, "menu.enable"), (p.notices, "notify.enable"), (p.dictation, "dictate.enable")] {
             // A rebuilt app loses its permissions; say so rather than look switched on.
             if on && run(name, json!({ "on": true, "key": p.dictation_key() })).is_err() {
@@ -207,4 +232,12 @@ pub fn call_open() -> Result<(), String> {
     let bundle = run("mic.state", json!({}))?["bundle"].as_str().map(str::to_string).ok_or("The call has ended.")?;
     Command::new("/usr/bin/open").args(["-b", &bundle]).status().map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// The helper that looks through Downloads. It prints what it found and ends.
+pub fn yard_scan() {
+    unsafe extern "C" {
+        fn isl_yard_scan();
+    }
+    unsafe { isl_yard_scan() }
 }

@@ -1,6 +1,6 @@
 /** Questions from Claude Code, the clipboard and notes, the mirror, and what stands beside the closed notch. */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { call, mmss, Pill, Seg, useGrow, useWhile } from "../App";
+import { call, confirmThen, mmss, Pill, useGrow, useWhile, type Grow } from "../App";
 import { field, Glyph, native, Round } from "./kit";
 
 // ---------------------------------------------------------------- Claude Code's questions
@@ -15,7 +15,7 @@ export const sampleCards: Card[] = [
   { id: 4, kind: "plan", tool: "ExitPlanMode", folder: "sample", path: "~/Developer/sample", detail: "1. Measure the start.\n2. Fix the slowest step.\n3. Measure again.", note: "", old: null, new: null, always: null, questions: null },
 ];
 
-export function AnswerCard({ card, open, grow, more, onLater }: { card: Card; open: boolean; grow: (px: number) => void; more: number; onLater: () => void }) {
+export function AnswerCard({ card, open, grow, more, onLater }: { card: Card; open: boolean; grow: Grow; more: number; onLater: () => void }) {
   // The panel grows until the whole question can be read.
   const box = useRef<HTMLDivElement>(null);
   useGrow(box, open, card.id, grow);
@@ -93,36 +93,36 @@ export function AnswerCard({ card, open, grow, more, onLater }: { card: Card; op
 // ---------------------------------------------------------------- Clipboard and notes
 
 type Clip = { id: number; kind: "text" | "link" | "color" | "image" | "files"; preview: string; chars: number; pinned: boolean; thumb: string; files: string[] };
-const kinds = [["all", "All"], ["text", "Text"], ["link", "Links"], ["color", "Colors"], ["image", "Images"], ["files", "Files"]] as const;
+/** Typing one of these in the search shows that kind. */
+const kindWords: Record<Clip["kind"], string> = { text: "text", link: "links urls", color: "colors", image: "images pictures", files: "files" };
 const sampleClips = ([["text", "npm run tauri build"], ["link", "https://example.com/some/page"], ["color", "#8E8E93"], ["text", "The quick brown fox jumps over the lazy dog, twice, to make this line long enough to cut off."], ["files", "report.pdf, notes.txt"]] as const).map(([kind, preview], i) => ({ id: i + 1, kind, preview, chars: preview.length, pinned: i === 0, thumb: "", files: [] })) as Clip[];
 
-export function ClipTab({ open, grow, onNotice }: { open: boolean; grow: (px: number) => void; onNotice: (s: string) => void }) {
+export function ClipTab({ open, grow, onNotice }: { open: boolean; grow: Grow; onNotice: (s: string) => void }) {
   const [notes, setNotes] = useState(false);
   // Room for the row of kinds and a few more lines.
-  useEffect(() => { if (!open) return; grow(100); return () => grow(0); }, [open, grow]);
+  useEffect(() => { if (!open) return; grow(100, "clip"); return () => grow(0, "clip"); }, [open, grow]);
   const [clips, setClips] = useState<Clip[]>([]);
   const [q, setQ] = useState("");
-  const [kind, setKind] = useState<(typeof kinds)[number][0]>("all");
   const [copied, setCopied] = useState(false);
   const load = useCallback(() => native<Clip[]>("clip.list", {}, sampleClips).then(setClips), []);
   useWhile(open && !notes, 2000, load);
   const act = (name: string, id: number) => native(name, { id }).then(load, (e) => onNotice(String(e)));
-  const shown = clips.filter((c) => (kind === "all" || c.kind === kind) && c.preview.toLowerCase().includes(q.toLowerCase()));
+  const find = q.trim().toLowerCase();
+  const shown = clips.filter((c) => c.preview.toLowerCase().includes(find) || kindWords[c.kind].split(" ").some((w) => find.length > 2 && w.startsWith(find)));
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2 px-1">
       <div className="flex items-center gap-2">
-        <Seg label="Clipboard or notes" value={notes ? "notes" : "clips"} onChange={(v) => setNotes(v === "notes")} options={[{ value: "clips", label: "Copied" }, { value: "notes", label: "Notes" }]} />
-        {!notes && (
+        {notes ? <><span className="mr-auto px-1 text-[12px] text-neutral-300">Notes, saved as you type</span><Pill onClick={() => setNotes(false)}>Back</Pill></> : (
           <>
-            <input type="search" name="clip-search" aria-label="Search clipboard history" placeholder="Search…" autoComplete="off" spellCheck={false} value={q} onChange={(e) => setQ(e.target.value)} className={`h-7 min-w-0 flex-1 rounded-full px-3.5 text-[12px] ${field}`} />
+            <input type="search" name="clip-search" aria-label="Search clipboard history" placeholder="Search, or type link, color, image…" autoComplete="off" spellCheck={false} value={q} onChange={(e) => setQ(e.target.value)} className={`h-7 min-w-0 flex-1 rounded-full px-3.5 text-[12px] ${field}`} />
             <span className="sr-only" aria-live="polite">{copied ? "Copied" : ""}</span>
-            <Pill label="Clear everything that is not pinned" onClick={() => native("clip.clear").then(load)}>{copied ? "Copied" : "Clear"}</Pill>
+            <Pill onClick={() => setNotes(true)}>Notes</Pill>
+            <Pill label="Clear everything that is not pinned" onClick={() => confirmThen("clip-clear", onNotice, "Press Clear again to remove everything that is not pinned", () => native("clip.clear").then(load))}>{copied ? "Copied" : "Clear"}</Pill>
           </>
         )}
       </div>
       {notes ? <Notes /> : (
         <>
-          <Seg label="Kind" value={kind} onChange={setKind} options={kinds.map(([value, label]) => ({ value, label }))} />
           <ul className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain">
             {shown.length === 0 && <li className="px-1 text-xs text-neutral-400">{clips.length ? "Nothing matches." : "What you copy shows up here. Passwords from password managers are skipped."}</li>}
             {shown.map((c) => (
@@ -133,7 +133,7 @@ export function ClipTab({ open, grow, onNotice }: { open: boolean; grow: (px: nu
                   <span className="truncate">{c.preview}</span>
                 </button>
                 <span className={c.pinned ? "" : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"}><Round label={c.pinned ? "Unpin" : "Pin to the top"} on={c.pinned} onClick={() => act("clip.pin", c.id)}><Glyph name="pin" size={13} /></Round></span>
-                <span className="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"><Round label="Remove" onClick={() => act("clip.remove", c.id)}>×</Round></span>
+                <span className="opacity-60 group-focus-within:opacity-100 group-hover:opacity-100"><Round label="Remove" onClick={() => act("clip.remove", c.id)}>×</Round></span>
               </li>
             ))}
           </ul>
@@ -217,10 +217,13 @@ export function Sides({ bits, music, hidden, wing, notch, height, attention, cal
   const onLeft = has(side.timer) && left != null ? mmss(left) : has(side.call) ? <span className="flex items-center gap-1.5">{now?.icon && <img src={now.icon} alt="" width={16} height={16} />}{mmss(secs)}</span> : has(side.face) ? <Face look={look} mood={attention ? "waiting" : has(side.agent) ? "thinking" : "calm"} /> : null;
   // The face already shows what Claude is doing, so the ring would say it twice.
   const ring = has(side.agent) && (!has(side.face) || has(side.timer) || has(side.call)) && (music || has(side.timer) || has(side.call) || has(side.awake));
+  const onRight = music || ring || has(side.awake);
   return (
     <>
+      {/* The notch grows sideways, only where there is something to show. */}
+      <span className="wings" data-show={!hidden && (!!onLeft || onRight)} style={{ width: notch + (onLeft ? wing : 0) + (onRight ? wing : 0), left: `calc(50% - ${notch / 2 + (onLeft ? wing : 0)}px)`, height }} aria-hidden="true" />
       <span className="wing" data-show={!hidden && !!onLeft} style={{ width: wing, left: `calc(50% - ${notch / 2 + wing}px)`, height }}>{onLeft}</span>
-      <span className="wing" data-show={!hidden && (music || ring || has(side.awake))} style={{ width: wing, left: `calc(50% + ${notch / 2}px)`, height, gap: 7 }} aria-hidden="true">
+      <span className="wing" data-show={!hidden && onRight} style={{ width: wing, left: `calc(50% + ${notch / 2}px)`, height, gap: 7 }} aria-hidden="true">
         {music && <span className="bars"><i /><i /><i /><i /></span>}
         {ring && <span className="agent-ring" />}
         {has(side.awake) && <Glyph name="cup" size={14} />}

@@ -21,6 +21,7 @@ mod extras;
 mod features;
 mod filing;
 mod links;
+mod macs;
 mod media;
 mod mic;
 mod native;
@@ -51,6 +52,12 @@ pub struct Signals {
     pub downloading: AtomicBool,
     /// Held open by the keyboard shortcut, a focused text field or the prompter.
     pinned: AtomicBool,
+    /// Draw a small notch on a screen that has none.
+    drawn: AtomicBool,
+    /// It is on the screen right now.
+    drawn_now: AtomicBool,
+    /// Set to close the panel at once, wherever the pointer is.
+    shut: AtomicBool,
     /// What to show beside the closed notch: the bits in `side`.
     side: AtomicU8,
     /// The words being sung. Any other line goes first.
@@ -81,9 +88,10 @@ impl Signals {
     pub fn set_lyric(&self, text: Option<String>) {
         *self.lyric.lock().unwrap() = text;
     }
-    pub fn set_feel(&self, hide_full: bool, click_only: bool) {
-        self.hide_full.store(hide_full, Ordering::Relaxed);
-        self.click_only.store(click_only, Ordering::Relaxed);
+    pub fn set_feel(&self, p: &features::PrefsData) {
+        self.hide_full.store(p.hide_full, Ordering::Relaxed);
+        self.click_only.store(p.click_only, Ordering::Relaxed);
+        self.drawn.store(p.drawn, Ordering::Relaxed);
     }
     /// The same line with a small bar beside it.
     pub fn peek_bar(&self, text: impl Into<String>, level: f32) {
@@ -121,10 +129,22 @@ fn ask_size(notch: (f64, f64)) -> (f64, f64) {
 /// Room on each side of the closed notch for a short readout.
 const WING: f64 = 64.0;
 
+/// Whether anything sits beside the closed notch. A working Claude alone does not count: its ring
+/// only joins something else that is there. The page draws these on black, never on glass.
+fn beside((bits, music): (u8, bool)) -> bool {
+    bits & !side::AGENT != 0 || music
+}
+
+/// The thread that watches the pointer and tells the glass where to go.
+static HOVER: std::sync::OnceLock<thread::Thread> = std::sync::OnceLock::new();
+
 /// Lets the open panel grow taller (up to MAX_EXTRA) when its content needs the room.
 #[tauri::command]
 fn set_panel_extra(px: f64, signals: tauri::State<'_, Arc<Signals>>) {
     signals.set_extra(px);
+    if let Some(t) = HOVER.get() {
+        t.unpark();
+    }
 }
 
 /// True when the app was started to play the walkthrough (ISLAND_TOUR=1).
@@ -158,13 +178,14 @@ struct Layout {
     peek_w: f64,
     ask_w: f64,
     wing: f64,
+    drawn: bool,
 }
 
 /// The notch size, so the page can keep its content clear of it.
 #[tauri::command]
-fn layout(geom: tauri::State<'_, Arc<Mutex<Geom>>>) -> Layout {
+fn layout(geom: tauri::State<'_, Arc<Mutex<Geom>>>, signals: tauri::State<'_, Arc<Signals>>) -> Layout {
     let g = *geom.lock().unwrap();
-    Layout { notch_w: g.notch_w, notch_h: g.notch_h, peek_w: peek_size((g.notch_w, g.notch_h)).0, ask_w: ask_size((g.notch_w, g.notch_h)).0, wing: WING }
+    Layout { notch_w: g.notch_w, notch_h: g.notch_h, peek_w: peek_size((g.notch_w, g.notch_h)).0, ask_w: ask_size((g.notch_w, g.notch_h)).0, wing: WING, drawn: signals.drawn_now.load(Ordering::Relaxed) }
 }
 
 const WIN_W: f64 = 460.0;
@@ -205,6 +226,8 @@ struct Geom {
     top: f64,
     notch_w: f64,
     notch_h: f64,
+    /// The screen has a notch of its own.
+    real: bool,
 }
 
 /// Screen lookups and window placement. All calls must be made on the main thread.
@@ -215,14 +238,16 @@ mod screen {
     use objc2::runtime::{AnyClass, AnyObject};
     use objc2_foundation::{NSEdgeInsets, NSPoint, NSRect, NSSize};
 
-    /// Finds the screen with a notch (the built-in display). Without one, uses the first
-    /// screen and a notch-sized strip in the middle of its menu bar.
-    pub unsafe fn geom() -> Option<Geom> {
+    /// Finds the screen with a notch (the built-in display). Without one, as with the lid closed or
+    /// on a desktop Mac, uses a notch-sized strip in the middle of the menu bar of the screen the
+    /// pointer is on. `stay` keeps it on the screen it is on, if that screen is still there.
+    pub unsafe fn geom(stay: Option<Geom>) -> Option<Geom> {
         unsafe {
             let cls = AnyClass::get(c"NSScreen")?;
             let screens: *mut AnyObject = msg_send![cls, screens];
             let n: usize = msg_send![screens, count];
-            let mut fallback = None;
+            let (px, py) = pointer();
+            let (mut fallback, mut here, mut kept) = (None, None, None);
             for i in 0..n {
                 let s: *mut AnyObject = msg_send![screens, objectAtIndex: i];
                 let f: NSRect = msg_send![s, frame];
@@ -236,18 +261,47 @@ mod screen {
                         top: f.origin.y + f.size.height,
                         notch_w: if w > 60.0 { w } else { 190.0 },
                         notch_h: insets.top,
+                        real: true,
                     });
                 }
-                if fallback.is_none() {
-                    fallback = Some(Geom {
-                        cx: f.origin.x + f.size.width / 2.0,
-                        top: f.origin.y + f.size.height,
-                        notch_w: 190.0,
-                        notch_h: 30.0,
-                    });
+                let v: NSRect = msg_send![s, visibleFrame];
+                let bar = (f.origin.y + f.size.height) - (v.origin.y + v.size.height);
+                let g = Geom {
+                    cx: f.origin.x + f.size.width / 2.0,
+                    top: f.origin.y + f.size.height,
+                    notch_w: 190.0,
+                    // As tall as the menu bar. A bar that hides itself gives no height to go by.
+                    notch_h: if (20.0..=44.0).contains(&bar) { bar } else { 30.0 },
+                    real: false,
+                };
+                fallback.get_or_insert(g);
+                if (f.origin.x..f.origin.x + f.size.width).contains(&px) && (f.origin.y..=f.origin.y + f.size.height).contains(&py) {
+                    here = Some(g);
+                }
+                if stay.is_some_and(|k| (k.cx - g.cx).abs() < 1.0 && (k.top - g.top).abs() < 1.0) {
+                    kept = Some(g);
                 }
             }
-            fallback
+            kept.or(here).or(fallback)
+        }
+    }
+
+    /// True while a window covers the whole screen Island is on, like a full-screen video.
+    pub unsafe fn covered(g: &Geom) -> bool {
+        unsafe {
+            let Some(cls) = AnyClass::get(c"NSScreen") else { return false };
+            let screens: *mut AnyObject = msg_send![cls, screens];
+            let n: usize = msg_send![screens, count];
+            let frames: Vec<NSRect> = (0..n)
+                .map(|i| {
+                    let s: *mut AnyObject = msg_send![screens, objectAtIndex: i];
+                    msg_send![s, frame]
+                })
+                .collect();
+            // Window lists count from the top left of the first screen.
+            let (Some(first), Some(f)) = (frames.first(), frames.iter().find(|f| (f.origin.x + f.size.width / 2.0 - g.cx).abs() < 1.0 && (f.origin.y + f.size.height - g.top).abs() < 1.0)) else { return false };
+            let y = first.size.height - g.top;
+            crate::native::run("screen.covered", serde_json::json!({ "x": f.origin.x, "y": y, "w": f.size.width, "h": f.size.height })).is_ok_and(|v| v == true)
         }
     }
 
@@ -360,7 +414,6 @@ mod glass {
             2 => (PANEL_W, PANEL_H + extra),
             1 => super::peek_size(notch),
             4 => super::ask_size(notch),
-            3 => (notch.0 + 2.0 * super::WING, notch.1),
             _ => notch,
         };
         NSRect::new(NSPoint::new((win_w - w) / 2.0, win_h - h), NSSize::new(w, h + OVERHANG))
@@ -551,6 +604,29 @@ fn is_expanded(state: tauri::State<'_, Arc<AtomicBool>>) -> bool {
 /// Holds the `caffeinate` child while "keep awake" is on.
 pub struct KeepAwake(pub Mutex<Option<Child>>);
 
+/// Opens the settings window, or brings it to the front, on one of its pages.
+#[tauri::command(async)]
+fn open_settings(page: Option<String>, app: tauri::AppHandle, signals: tauri::State<'_, Arc<Signals>>) -> Result<(), String> {
+    // The panel closes now: it would cover the window that opens.
+    signals.set_held(false);
+    signals.pinned.store(false, Ordering::Relaxed);
+    signals.shut.store(true, Ordering::Relaxed);
+    let page = page.filter(|p| p.chars().all(|c| c.is_ascii_lowercase())).unwrap_or_default();
+    if let Some(w) = app.get_webview_window("settings") {
+        let _ = app.emit_to("settings", "settings-page", page);
+        return w.unminimize().and_then(|_| w.show()).and_then(|_| w.set_focus()).map_err(|e| e.to_string());
+    }
+    let w = tauri::WebviewWindowBuilder::new(&app, "settings", tauri::WebviewUrl::App(format!("index.html?settings={page}").into()))
+        .title("Island Settings")
+        .inner_size(680.0, 600.0)
+        .min_inner_size(560.0, 400.0)
+        .theme(Some(tauri::Theme::Dark))
+        .center()
+        .build()
+        .map_err(|e| e.to_string())?;
+    w.set_focus().map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn quit(app: tauri::AppHandle, awake: tauri::State<'_, KeepAwake>) {
     if let Some(mut c) = awake.0.lock().unwrap().take() {
@@ -580,10 +656,13 @@ fn battery() -> (Option<u8>, &'static str) {
     (pct, state)
 }
 
+pub use native::yard_scan;
+
 pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             quit,
+            open_settings,
             is_expanded,
             layout,
             set_pinned,
@@ -631,6 +710,15 @@ pub fn run() {
             actions::open_terminal,
             actions::launch_claude,
             actions::claude_sessions,
+            macs::macs,
+            macs::macs_set,
+            macs::macs_known,
+            macs::mac_open,
+            native::window_snap, native::window_groups, native::window_arrange,
+            filing::yard,
+            filing::yard_do,
+            filing::yard_empty,
+            filing::yard_takeover,
             actions::toggle_dark_mode,
             actions::screenshot,
             actions::set_keep_awake,
@@ -668,7 +756,7 @@ pub fn run() {
             win.set_ignore_cursor_events(true)?;
             let ns = win.ns_window()? as usize;
 
-            let first = unsafe { screen::geom() }.expect("a screen");
+            let first = unsafe { screen::geom(None) }.expect("a screen");
             let geom = Arc::new(Mutex::new(first));
             let glass_view = unsafe {
                 let w = ns as *mut objc2::runtime::AnyObject;
@@ -692,6 +780,9 @@ pub fn run() {
                 asks: Mutex::new(ask::Asks::default()),
                 attention: AtomicBool::new(false),
                 pinned: AtomicBool::new(false),
+                drawn: AtomicBool::new(true),
+                drawn_now: AtomicBool::new(false),
+                shut: AtomicBool::new(false),
                 side: AtomicU8::new(0),
                 lyric: Mutex::new(None),
                 hide_full: AtomicBool::new(false),
@@ -768,6 +859,7 @@ pub fn run() {
                 let geom = geom.clone();
                 let signals = signals.clone();
                 thread::spawn(move || {
+                    let _ = HOVER.set(thread::current());
                     // Testing aid: ISLAND_FORCE_OPEN=1 holds the panel open without the pointer.
                     let force = std::env::var_os("ISLAND_FORCE_OPEN").is_some();
                     let on_main = |f: Box<dyn FnOnce() + Send>| {
@@ -779,12 +871,16 @@ pub fn run() {
                     let mut last_needed = Instant::now();
                     let mut last_geom_check = Instant::now();
                     let mut extra = 0.0f64;
+                    let mut reach = 0.0f64;
                     let mut last_pointer = (screen::pointer(), Instant::now());
                     let mut rest_since: Option<Instant> = None;
                     let mut closed_at: Option<Instant> = None;
                     let (mut shape, mut peek_text, mut attention, mut wings) = (0u8, None::<(String, Option<f32>)>, false, (0u8, false));
                     let mut aside: Option<Instant> = None;
                     let full = Arc::new(AtomicBool::new(false));
+                    // The drawn notch, on a screen without a real one, and what covers that screen.
+                    let (mut drawn, covered) = (false, Arc::new(AtomicBool::new(false)));
+                    let mut last_cover = Instant::now() - Duration::from_secs(9);
                     let mut eyes = ((0i32, 0i32), Instant::now());
                     // The line with a button, and whether the window takes clicks for it right now.
                     let (mut asking, mut catching) = (None::<(u64, String, &'static str)>, false);
@@ -792,14 +888,25 @@ pub fn run() {
                     let mut held = false;
                     loop {
                         // Follow display changes, sleep and wake, and a lid that opens or closes.
-                        if last_geom_check.elapsed() > Duration::from_secs(2) {
+                        // Without a notch it also follows the pointer to another screen, so it looks more often.
+                        let real = geom.lock().unwrap().real;
+                        if last_geom_check.elapsed() > Duration::from_millis(if real { 2000 } else { 300 }) {
                             last_geom_check = Instant::now();
                             let geom = geom.clone();
                             let app2 = app.clone();
                             let (full, check) = (full.clone(), signals.hide_full.load(Ordering::Relaxed));
+                            let stay = (expanded.load(Ordering::Relaxed) || asking.is_some()).then(|| *geom.lock().unwrap());
+                            let cover = (!real && last_cover.elapsed() > Duration::from_millis(1200)).then(|| covered.clone());
+                            if cover.is_some() {
+                                last_cover = Instant::now();
+                            }
                             on_main(Box::new(move || unsafe {
+                                if let Some(c) = cover {
+                                    let g = *geom.lock().unwrap();
+                                    c.store(screen::covered(&g), Ordering::Relaxed);
+                                }
                                 full.store(check && screen::full(&geom.lock().unwrap()), Ordering::Relaxed);
-                                if let Some(now) = screen::geom() {
+                                if let Some(now) = screen::geom(stay) {
                                     let mut g = geom.lock().unwrap();
                                     if *g != now {
                                         *g = now;
@@ -841,7 +948,12 @@ pub fn run() {
                             && dx <= PANEL_W / 2.0
                             && (-4.0..=PANEL_H + extra).contains(&down);
                         let pinned = signals.pinned.load(Ordering::Relaxed);
-                        let over_panel = dx <= PANEL_W / 2.0 + KEEP_MARGIN && (-4.0..=PANEL_H + extra + KEEP_MARGIN).contains(&down);
+                        let over = |extra: f64| dx <= PANEL_W / 2.0 + KEEP_MARGIN && (-4.0..=PANEL_H + extra + KEEP_MARGIN).contains(&down);
+                        // A click low on a tall view can lead to a shorter one. The pointer is then
+                        // below the panel without having moved, so the old height counts until it is
+                        // back inside.
+                        reach = if over(extra) { extra } else { reach.max(extra) };
+                        let over_panel = over(reach);
                         // A deep press holds the panel open; a click anywhere else lets it go.
                         if signals.held.load(Ordering::Relaxed) && !over_panel && screen::pressed() {
                             signals.set_held(false);
@@ -867,6 +979,7 @@ pub fn run() {
                                     open = true;
                                     expanded.store(true, Ordering::Relaxed);
                                     outside_since = None;
+                                    reach = 0.0;
                                     if std::mem::take(&mut catching) {
                                         on_main(Box::new(move || unsafe { screen::keep_focus_away(ns as *mut _, false) }));
                                     }
@@ -876,11 +989,12 @@ pub fn run() {
                             } else {
                                 inside_since = None;
                             }
-                        } else if on_panel {
+                        } else if on_panel && !signals.shut.load(Ordering::Relaxed) {
                             outside_since = None;
-                        } else if outside_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(u64::from(signals.close_ms.load(Ordering::Relaxed))) {
+                        } else if signals.shut.load(Ordering::Relaxed) || outside_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(u64::from(signals.close_ms.load(Ordering::Relaxed))) {
                             open = false;
-                            closed_at = Some(Instant::now());
+                            // Shut on purpose: the pointer still being there does not open it again.
+                            closed_at = (!signals.shut.swap(false, Ordering::Relaxed)).then(Instant::now);
                             expanded.store(false, Ordering::Relaxed);
                             inside_since = None;
                             let _ = win.set_ignore_cursor_events(true);
@@ -942,7 +1056,13 @@ pub fn run() {
                                 let _ = app.emit("island-pointer", (px - g.cx, down));
                             }
                         }
-                        let needed = open || on_notch || asking.is_some() || peek_text.is_some() || attention || wings.0 != 0 || wings.1 || signals.downloading.load(Ordering::Relaxed);
+                        let drawn_now = !g.real && !away && signals.drawn.load(Ordering::Relaxed) && !covered.load(Ordering::Relaxed);
+                        if drawn_now != drawn {
+                            drawn = drawn_now;
+                            signals.drawn_now.store(drawn, Ordering::Relaxed);
+                            let _ = app.emit("island-drawn", drawn);
+                        }
+                        let needed = open || drawn || on_notch || asking.is_some() || peek_text.is_some() || attention || beside(wings) || signals.downloading.load(Ordering::Relaxed);
                         if needed {
                             last_needed = Instant::now();
                             if !shown {
@@ -959,10 +1079,10 @@ pub fn run() {
                             }));
                         }
 
-                        let want = if open { 2 } else if asking.is_some() { 4 } else if peek_text.is_some() { 1 } else if wings.0 != 0 || wings.1 { 3 } else { 0 };
+                        let want = if open { 2 } else if asking.is_some() { 4 } else if peek_text.is_some() { 1 } else { 0 };
                         let extra_now = f64::from(signals.extra.load(Ordering::Relaxed));
                         if want != shape || (want == 2 && extra_now != extra) {
-                            let size = |s: u8| match s { 2 => 4, 4 => 3, 1 => 2, 3 => 1, _ => 0 };
+                            let size = |s: u8| match s { 2 => 3, 4 => 2, 1 => 1, _ => 0 };
                             let growing = size(want) > size(shape) || (want == shape && extra_now > extra);
                             shape = want;
                             extra = extra_now;
@@ -972,7 +1092,8 @@ pub fn run() {
                         }
 
                         // Quick while the pointer is near the top of the screen, slow otherwise.
-                        thread::sleep(Duration::from_millis(if near && !open { 16 } else if open || shown { 30 } else { 100 }));
+                        // A view that needs another height wakes it at once, so the glass moves with the content.
+                        thread::park_timeout(Duration::from_millis(if near && !open { 16 } else if open || shown { 30 } else { 100 }));
                     }
                 });
             }

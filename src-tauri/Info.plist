@@ -3,7 +3,11 @@
 <plist version="1.0">
 <dict>
   <key>NSAppleEventsUsageDescription</key>
-  <string>Island uses this to switch between light and dark appearance when you press its button.</string>
+  <string>Island uses this to switch between light and dark appearance when you press its button, and asks Finder to empty the Trash when you choose that.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Island reads new downloads on this Mac to suggest a name and a folder. Nothing moves until you click.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Island files a download here when you click File it.</string>
   <key>NSCalendarsFullAccessUsageDescription</key>
   <string>Island shows your next calendar event in its panel. Nothing leaves this Mac.</string>
   <key>NSMicrophoneUsageDescription</key>
